@@ -7,6 +7,14 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Fixed
+- **`marinade extract` no longer fails with "too many SQL variables" on large
+  workbooks.** A workbook with more bindings than SQLite allows variables in
+  one statement (32,766 by default, 999 on older builds) failed while writing
+  the bindings, after the grouping work had finished, and nothing was saved.
+  The lookup now runs in chunks of 900. Output is unchanged for workbooks that
+  extracted before.
+
 ## [0.8.1] - 2026-11-25
 
 Fixes found by a deliberate search for wrong results in `marinade calc` and
