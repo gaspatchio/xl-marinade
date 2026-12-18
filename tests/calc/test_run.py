@@ -176,6 +176,20 @@ def test_mapping_a_formula_cell_is_an_input_error(make_book: Book, tmp_path: Pat
         calc(_req(tmp_path, book, "id,age\n1,50\n", imap=imap))
 
 
+def test_a_range_target_is_an_input_error(make_book: Book, tmp_path: Path) -> None:
+    # A map field, check output or selector takes one cell. Taking the first cell of a
+    # range would leave the rest at their stored values and give a wrong number.
+    book = _check_book(make_book, "rng", 140)
+    imap = {"id_field": "id", "fields": {"age": "Inputs!B1:B2"}}
+    with pytest.raises(CalcInputError, match=r"'Inputs!B1:B2' covers 2 cells"):
+        calc(_req(tmp_path, book, "id,age\n1,50\n", imap=imap))
+    check = json.loads(json.dumps(CHECK))
+    check["results"]["outputs"] = {"Calc!B1:B2": "B"}
+    path = _write(tmp_path, "check.json", json.dumps(check))
+    with pytest.raises(CalcInputError, match=r"check output 'Calc!B1:B2' covers 2 cells"):
+        calc(_req(tmp_path, book, "id,age,sex\n9,75,M\n", check_against=path))
+
+
 def test_value_outside_dropdown_refuses_the_policy(make_book: Book, tmp_path: Path) -> None:
     book = _book(make_book)
     res = calc(_req(tmp_path, book, "id,age,sex\n1,50,X\n2,50,F\n"))

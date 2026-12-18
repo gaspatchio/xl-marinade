@@ -203,7 +203,7 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
 
 - **Files in.** `policies.csv` (id column + one column per field), `map.json`
   (`{"id_field": "policy", "fields": {"age": "Inputs!C3"}}`; targets must be
-  constants), `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
+  single constant cells: map one field per cell for a vector), `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
   or `{"npv": {"cell": "Summary!B4"}}`). **`period_start` is required on every
   range, no default; periods count from it.** `check.json` names stored results
   for other input sets (results sheet + id column + output-to-column map, and an

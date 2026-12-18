@@ -42,10 +42,12 @@ last one.
 
 ### Targets
 
-Every cell entry (`map.json` fields, `--outputs`, `vars.json`, and the output and
-selector entries of `check.json`) takes a cell (`Inputs!C3`), a range
-(`Proj!C11:C130`) or a defined name. The `sheet` entries of `check.json` take a sheet
-name, in any case. Sheet names and defined names ignore case letter by
+`--outputs` and `vars.json` take a cell (`Inputs!C3`), a range (`Proj!C11:C130`) or
+a defined name. `map.json` fields and the output and selector entries of `check.json`
+take a single cell, or a defined name over one; a range is refused with the number of
+cells it covers. To feed a vector, such as a premium by year, map one field per cell
+and give each its own column in `policies.csv`; to check one, list each cell with its
+own results column. The `sheet` entries of `check.json` take a sheet name, in any case. Sheet names and defined names ignore case letter by
 letter, as in Excel (`Straße` and `Strasse` stay two names), and names may use letters
 of any script (`Ärger`, `税率`). A file that defines two names differing only in case,
 which Excel itself does not allow, has a target naming them refused as ambiguous.
