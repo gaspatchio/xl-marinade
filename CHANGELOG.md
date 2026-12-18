@@ -7,6 +7,13 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-18
+
+Two fixes. `marinade extract` no longer fails on workbooks with more bindings
+than SQLite allows variables in one statement, and `marinade calc` reports the
+cell a failure starts at instead of the cells it flows into. The output schema
+is unchanged at 3.0.
+
 ### Fixed
 - **`marinade extract` no longer fails with "too many SQL variables" on large
   workbooks.** A workbook with more bindings than SQLite allows variables in
