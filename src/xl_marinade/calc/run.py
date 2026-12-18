@@ -403,6 +403,13 @@ def _allowed(raw: str, value: float | str | bool | None, allowed: ListItems) -> 
 
 def _single(graph: WorkbookGraph, target: str, what: str) -> CellRef:
     cells = graph.resolve_target(target)
+    if len(cells) > 1:
+        # Reading only the first cell would leave the others at their stored values:
+        # a vector input set in one cell gives a wrong number the trust run cannot see.
+        raise CalcInputError(
+            f"{what} {target!r} covers {len(cells)} cells; it must be a single cell. "
+            "Give each cell its own entry"
+        )
     if len(cells) != 1:
         raise CalcInputError(f"{what} {target!r} must be a single cell")
     return cells[0]

@@ -7,6 +7,15 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Fixed
+- **`marinade calc` says what to do when a map field or check entry is a range.**
+  The calc guide said `map.json` fields and the output and selector entries of
+  `check.json` take a range; they take a single cell, and the error said only "must
+  be a single cell". The guide is corrected and the error now gives the number of
+  cells the range covers and says to give each cell its own entry. Reading only the
+  first cell of a range would leave the others at their stored values and give a
+  wrong number the trust run cannot see, so the range stays refused.
+
 ## [0.8.2] - 2026-12-18
 
 Two fixes. `marinade extract` no longer fails on workbooks with more bindings
