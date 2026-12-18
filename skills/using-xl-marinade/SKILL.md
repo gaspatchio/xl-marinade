@@ -232,7 +232,8 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   an input that is one of them, or an `-o` that is a file, is refused first.
   `--ir` must come from an extractor of 0.8.1 or later ("re-extract with marinade
   extract").
-- **Read `trust_report.json` first** (`share` reproduced, `failures`,
+- **Read `trust_report.json` first** (`share` reproduced, `failure_roots` — where each
+  chain of failures starts, most cells affected first — `failures`,
   `refused_patterns`, `settings`), then filter on `status`:
   `refused` (depends on a failing/refused root cell, or the engine returned an
   error code Excel does not have — do not use), `uncertain` (rounding flip or

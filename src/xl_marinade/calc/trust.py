@@ -8,6 +8,7 @@ with exactly one reason.
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 
 from xl_marinade.calc.engine import Engine, EngineValue
@@ -37,6 +38,60 @@ class TrustResult:
     def share(self) -> float:
         """Share of checked cells reproduced (1.0 when nothing was checked)."""
         return self.reproduced / self.checked if self.checked else 1.0
+
+
+@dataclass(slots=True, frozen=True)
+class RootFailure:
+    """A failure that no failing precedent explains, and how many failures it explains."""
+
+    failure: TrustFailure
+    inherited_by: int
+
+
+def root_failures(graph: WorkbookGraph, failures: list[TrustFailure]) -> list[RootFailure]:
+    """The failures where a chain of failures starts, most inherited first.
+
+    A failing cell inherits its failure when a cell it reads fails too: an error or a
+    wrong value flows on to everything downstream, so only the cell where the chain
+    starts names the cause. ``inherited_by`` counts the failing cells reachable from the
+    root through failing cells (the root excluded); chains from several roots can
+    overlap. A chain that only loops through failing cells (a circular reference) has no
+    such start: its smallest cell stands in as the root. Every failing cell is the root
+    or reachable from one.
+    """
+    by_cell = {f.cell: f for f in failures}
+    failing = set(by_cell)
+    succ = {
+        cell: [d for d in graph.dependents(cell) if d in failing and d != cell] for cell in failing
+    }
+
+    def reach(root: CellRef) -> set[CellRef]:
+        seen: set[CellRef] = set()
+        queue = deque(succ[root])
+        while queue:
+            cur = queue.popleft()
+            if cur in seen or cur == root:
+                continue
+            seen.add(cur)
+            queue.extend(succ[cur])
+        return seen
+
+    starts = [
+        cell
+        for cell in sorted(failing)
+        if not any(p in failing and p != cell for p in graph.precedents(cell))
+    ]
+    covered: set[CellRef] = set()
+    out: list[RootFailure] = []
+    for cell in [*starts, *sorted(failing)]:
+        if cell in covered:
+            continue
+        seen = reach(cell)
+        covered |= seen
+        covered.add(cell)
+        out.append(RootFailure(by_cell[cell], len(seen)))
+    out.sort(key=lambda r: (-r.inherited_by, r.failure.cell))
+    return out
 
 
 def _is_error(value: object) -> bool:

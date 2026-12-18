@@ -773,3 +773,31 @@ def test_check_against_id_column_walks_past_an_empty_text_id(
     )
     report = json.loads(res.trust_report.read_text(encoding="utf-8"))
     assert report["check_against"] == {"input_sets": 2, "mismatches": []}
+
+
+def test_inherited_failures_point_at_the_root(make_book: Book, tmp_path: Path) -> None:
+    # The engine cannot read "December 2023" as a date, so YEAR fails in Calc!B1 and
+    # the error flows on to B2 and B3. Only B1 names the cause.
+    sheets = {
+        "Inputs": {"B1": 40},
+        "Calc": {
+            "A1": "December 2023",
+            "B1": F("=YEAR(Calc!A1)", 2023),
+            "B2": F("=Calc!B1+Inputs!B1", 2063),
+            "B3": F("=Calc!B2*2", 4126),
+            "B4": F("=Inputs!B1+1", 41),
+        },
+    }
+    book = make_book("inherit", sheets)
+    imap = {"id_field": "id", "fields": {"age": "Inputs!B1"}}
+    res = calc(_req(tmp_path, book, "id,age\n1,50\n", outputs=["Calc!B3", "Calc!B4"], imap=imap))
+    got = _results(res)
+    assert got[("1", "Calc!B3")]["status"] == "refused"
+    assert got[("1", "Calc!B3")]["reasons"].startswith("engine_error@Calc!B1:")
+    assert "@Calc!B2" not in got[("1", "Calc!B3")]["reasons"]
+    assert got[("1", "Calc!B4")]["status"] == "ok"
+    report = json.loads(res.trust_report.read_text(encoding="utf-8"))
+    assert sorted(f["cell"] for f in report["failures"]) == ["Calc!B1", "Calc!B2", "Calc!B3"]
+    assert [(r["cell"], r["kind"], r["inherited_by"]) for r in report["failure_roots"]] == [
+        ("Calc!B1", "engine_error", 2)
+    ]
