@@ -7,6 +7,13 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-18
+
+Two fixes to the experimental `marinade calc`. It no longer reports a wrong
+`SUMPRODUCT` result with status `ok` when the engine reads a range as one cell,
+and a map field or check entry given a range now says what to do instead. The
+output schema is unchanged at 3.0.
+
 ### Fixed
 - **`marinade calc` says what to do when a map field or check entry is a range.**
   The calc guide said `map.json` fields and the output and selector entries of
