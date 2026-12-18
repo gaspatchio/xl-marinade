@@ -343,7 +343,8 @@ def test_an_input_beside_a_spill_is_not_spill_growth(make_book: Book, tmp_path: 
 def test_a_failing_anchor_refuses_its_other_cells(make_book: Book, tmp_path: Path) -> None:
     # D1:D3 = {MATCH(Inputs!A1:A3, Keys!A1:A3, 1)} over keys 10, 20, 30 with inputs 15,
     # "x", 25: Excel {1; #N/A; 2}. IronCalc 0.9.1 gives #N/A in D1, so the anchor fails
-    # the trust run, and D2 (whose own value matches) carries that failure.
+    # the trust run (and the pattern scan refuses an array key for MATCH), and D2, whose
+    # own value matches, carries the anchor's reason.
     book = make_book(
         "anchorfail",
         {
@@ -357,7 +358,7 @@ def test_a_failing_anchor_refuses_its_other_cells(make_book: Book, tmp_path: Pat
     res = _run(tmp_path, book, "id\nP\n", {"id": "Calc!Z1"}, ["Calc!D2"])
     row = _rows(res)[("P", "Calc!D2")]
     assert row["status"] == "refused", row
-    assert "@Calc!D1:stored 1.0" in row["reasons"], row
+    assert "@Calc!D1:" in row["reasons"], row
 
 
 def test_an_indirect_landing_inside_an_array_is_not_ok(make_book: Book, tmp_path: Path) -> None:

@@ -15,6 +15,20 @@ schema is a versioned public contract.
   cells the range covers and says to give each cell its own entry. Reading only the
   first cell of a range would leave the others at their stored values and give a
   wrong number the trust run cannot see, so the range stays refused.
+- **`marinade calc` no longer reports a wrong `SUMPRODUCT` result as `ok`.**
+  Excel computes a function such as `SQRT`, `INT`, `YEAR` or `LEN` once per cell
+  when it is given a range inside `SUMPRODUCT`. IronCalc reads only the cell in line
+  with the formula, so `SUMPRODUCT(SQRT(A1:A3)*B1:B3)` matched Excel while `A1:A3`
+  held equal values and was wrong, with status `ok`, once a policy changed one of
+  them. The same happened with a sign or percent on the range (`ABS(-A1:A3)`), with
+  `INDEX(r,0,c)`, `CHOOSE` or `TRANSPOSE` inside such a function, and with an array
+  as a `SUMIFS`, `COUNTIF` or lookup criterion. These are now refused as `implicit
+  intersection on multi-cell range` outside an array formula. A function IronCalc
+  cannot compute once per element (`ROUND`, `MOD`, `VALUE`, `ISNUMBER`...) given an
+  array inside `SUMPRODUCT` or an array formula is refused as `function IronCalc
+  does not implement: NAME over an array`. Ranges given to `SUMPRODUCT` itself, the
+  range arguments of `SUM`, `LARGE`, `INDEX`, `ROW` and the lookups, a `SUMIF`
+  criterion, and arithmetic over a range (`SQRT(A1:A3*1)`) are unaffected.
 
 ## [0.8.2] - 2026-12-18
 

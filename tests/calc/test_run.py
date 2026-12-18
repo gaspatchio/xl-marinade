@@ -6,14 +6,17 @@ import csv
 import gc
 import json
 import tempfile
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+import openpyxl
 import pytest
+from openpyxl.worksheet.table import Table
 
 pytest.importorskip("ironcalc")
 
-from tests.calc.conftest import F, add_external_link  # noqa: E402
+from tests.calc.conftest import F, _patch_sheet_xml, add_external_link  # noqa: E402
 from xl_marinade.calc import CalcRequest, CalcResult, calc  # noqa: E402
 from xl_marinade.calc import run as run_module  # noqa: E402
 from xl_marinade.calc.output import OutputValue, PathRecord  # noqa: E402
@@ -815,3 +818,82 @@ def test_inherited_failures_point_at_the_root(make_book: Book, tmp_path: Path) -
     assert [(r["cell"], r["kind"], r["inherited_by"]) for r in report["failure_roots"]] == [
         ("Calc!B1", "engine_error", 2)
     ]
+
+
+def test_one_value_function_of_a_range_in_sumproduct_is_refused(
+    make_book: Book, tmp_path: Path
+) -> None:
+    # Inputs!B1 feeds Calc!A1; A2:A3 hold 4. C2 sits in line with A2, so the engine
+    # reads SQRT(A2) = 2 for every element: 2 * 60 = 120, which matches Excel's stored
+    # 120 while A1 is 4. For A1 = 9 Excel gives 3*10 + 2*20 + 2*30 = 130, the engine 120.
+    sheets = {
+        "Inputs": {"B1": 4},
+        "Calc": {
+            "A1": F("=Inputs!B1", 4),
+            "A2": 4,
+            "A3": 4,
+            "B1": 10,
+            "B2": 20,
+            "B3": 30,
+            "C2": F("=SUMPRODUCT(SQRT(A1:A3)*B1:B3)", 120),
+            "D2": F("=SUMPRODUCT(SQRT(A1:A3*1)*B1:B3)", 120),
+        },
+    }
+    book = make_book("sumproduct", sheets)
+    imap = {"id_field": "id", "fields": {"x": "Inputs!B1"}}
+    res = calc(_req(tmp_path, book, "id,x\n1,9\n", outputs=["Calc!C2", "Calc!D2"], imap=imap))
+    got = _results(res)
+    assert got[("1", "Calc!C2")]["status"] == "refused"
+    assert got[("1", "Calc!C2")]["reasons"] == (
+        "refused_pattern@Calc!C2:implicit intersection on multi-cell range"
+    )
+    assert got[("1", "Calc!D2")]["status"] == "ok"
+    assert float(got[("1", "Calc!D2")]["value"]) == 130.0
+
+
+def test_a_table_column_in_sumproduct_is_read_like_a_range(tmp_path: Path) -> None:
+    # T[x] is Calc!A2:A4 = [x, 4, 4]. In line with A3 the engine reads SQRT(4) = 2 for
+    # every element: 2 * 60 = 120, Excel's stored value while x is 4. For x = 9 Excel
+    # gives 3*10 + 2*20 + 2*30 = 130, the engine 120. Behind INDEX the column is still
+    # read as one cell. Arithmetic over the column is computed per element, as for a range.
+    wb = openpyxl.Workbook()
+    wb.active.title = "Inputs"
+    wb.active["B1"] = 4
+    ws = wb.create_sheet("Calc")
+    ws["A1"], ws["B1"] = "x", "w"
+    ws["A2"], ws["A3"], ws["A4"] = "=Inputs!B1", 4, 4
+    ws["B2"], ws["B3"], ws["B4"] = 10, 20, 30
+    ws.add_table(Table(displayName="T", ref="A1:B4"))
+    ws["E3"] = "=SUMPRODUCT(SQRT(T[x])*T[w])"
+    ws["F3"] = "=SUMPRODUCT(SQRT(T[x]*1)*T[w])"
+    ws["G3"] = "=SUMPRODUCT(SQRT(INDEX(T[x],0,1))*T[w])"
+    ws["H3"] = "=SUMPRODUCT(SQRT(CHOOSE(1,T[x]))*T[w])"
+    ws["I3"] = "=SUMPRODUCT(SQRT(TRANSPOSE(T[x]))*TRANSPOSE(T[w]))"
+    raw = tmp_path / "raw.xlsx"
+    wb.save(raw)
+    book = tmp_path / "table.xlsx"
+    cached = {
+        "xl/worksheets/sheet2.xml": {"A2": 4, "E3": 120, "F3": 120, "G3": 120, "H3": 120, "I3": 120}
+    }
+    with zipfile.ZipFile(raw) as zin, zipfile.ZipFile(book, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename in cached:
+                data = _patch_sheet_xml(data.decode(), cached[item.filename]).encode()
+            zout.writestr(item, data)
+    imap = {"id_field": "id", "fields": {"x": "Inputs!B1"}}
+    res = calc(
+        _req(
+            tmp_path,
+            book,
+            "id,x\n1,9\n",
+            outputs=["Calc!E3", "Calc!F3", "Calc!G3", "Calc!H3", "Calc!I3"],
+            imap=imap,
+        )
+    )
+    got = _results(res)
+    for a1 in ("Calc!E3", "Calc!G3", "Calc!H3", "Calc!I3"):
+        assert got[("1", a1)]["status"] == "refused", got[("1", a1)]
+        assert "implicit intersection on multi-cell range" in got[("1", a1)]["reasons"]
+    assert got[("1", "Calc!F3")]["status"] == "ok", got[("1", "Calc!F3")]
+    assert float(got[("1", "Calc!F3")]["value"]) == 130.0

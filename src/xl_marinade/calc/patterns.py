@@ -22,6 +22,7 @@ from xl_marinade.calc.formula_ast import (
     ENGINE_LACKS,
     ERROR_CODES,
     SHEET,
+    STRUCTURED,
     UNKNOWN,
     function_name,
     literal,
@@ -387,16 +388,148 @@ does not reach the call around them."""
 _LOOKUPS = frozenset({"HLOOKUP", "LOOKUP", "MATCH", "VLOOKUP", "XMATCH"})
 _LET_PARAMETER = "_XLPM."
 
+ARRAY_SAFE = frozenset(
+    {
+        "ABS",
+        "ATAN",
+        "COS",
+        "DATE",
+        "DAY",
+        "DEGREES",
+        "EVEN",
+        "EXACT",
+        "EXP",
+        "FIND",
+        "IF",
+        "IFERROR",
+        "IFNA",
+        "INT",
+        "ISBLANK",
+        "ISERROR",
+        "LEFT",
+        "LEN",
+        "LN",
+        "LOG10",
+        "LOWER",
+        "MID",
+        "MONTH",
+        "ODD",
+        "POWER",
+        "RADIANS",
+        "REPT",
+        "RIGHT",
+        "SEARCH",
+        "SIGN",
+        "SIN",
+        "SQRT",
+        "SUBSTITUTE",
+        "TAN",
+        "TEXT",
+        "TRIM",
+        "UPPER",
+        "WEEKDAY",
+        "YEAR",
+    }
+)
+"""One-value functions IronCalc computes once per element of an array argument, as
+Excel does. Any other one-value function given an array answers ``#VALUE!``,
+``#N/IMPL!`` or a single value (``ISNUMBER`` answers FALSE), and an error handler
+around it turns that into a plausible number. Held to the engine by
+``tests/calc/test_array_context.py``."""
+
+
+def _every(i: int) -> bool:
+    return True
+
+
+def _first(i: int) -> bool:
+    return i == 0
+
+
+def _criteria_ranges(i: int) -> bool:
+    # SUMIFS(sum, range1, criterion1, range2, criterion2...) and MAXIFS, MINIFS, AVERAGEIFS
+    return i == 0 or i % 2 == 1
+
+
+_RANGE_ARGS: dict[str, Callable[[int], bool]] = {
+    "AVEDEV": _every,
+    "AVERAGEIF": lambda i: i in (0, 2),
+    "AVERAGEIFS": _criteria_ranges,
+    "CHOOSE": lambda i: i >= 1,
+    "COLUMN": _first,
+    "COLUMNS": _first,
+    "CORREL": lambda i: i in (0, 1),
+    "COUNTBLANK": _first,
+    "COUNTIF": _first,
+    "COUNTIFS": lambda i: i % 2 == 0,
+    "DEVSQ": _every,
+    "GEOMEAN": _every,
+    "HLOOKUP": lambda i: i == 1,
+    "INDEX": _first,
+    "IRR": _first,
+    "LARGE": _first,
+    "LET": _every,
+    "LOOKUP": lambda i: i in (1, 2),
+    "MATCH": lambda i: i == 1,
+    "MAXIFS": _criteria_ranges,
+    "MINIFS": _criteria_ranges,
+    "FORECAST": lambda i: i in (1, 2),
+    "INTERCEPT": lambda i: i in (0, 1),
+    "MODE": _every,
+    "MODE.SNGL": _every,
+    "NETWORKDAYS": lambda i: i == 2,
+    "NPV": lambda i: i >= 1,
+    "OFFSET": _first,
+    "PERCENTILE": _first,
+    "PERCENTILE.EXC": _first,
+    "PERCENTILE.INC": _first,
+    "QUARTILE": _first,
+    "QUARTILE.EXC": _first,
+    "QUARTILE.INC": _first,
+    "RANK": lambda i: i == 1,
+    "RANK.AVG": lambda i: i == 1,
+    "RANK.EQ": lambda i: i == 1,
+    "ROW": _first,
+    "ROWS": _first,
+    "SLOPE": lambda i: i in (0, 1),
+    "SMALL": _first,
+    "SUBTOTAL": lambda i: i >= 1,
+    # The criterion too: IronCalc computes SUMIF once per criterion, as Excel does.
+    "SUMIF": lambda i: i in (0, 1, 2),
+    "SUMIFS": _criteria_ranges,
+    "SUMSQ": _every,
+    "SUMX2MY2": lambda i: i in (0, 1),
+    "TEXTJOIN": lambda i: i >= 2,
+    "VLOOKUP": lambda i: i == 1,
+    "XLOOKUP": lambda i: i in (1, 2),
+    "XMATCH": lambda i: i == 1,
+}
+"""For a function that takes a range, the arguments that take it. Another argument
+given an array is computed per element by Excel and is checked like the argument of a
+one-value function."""
+
+TAKES_RANGE = frozenset(_RANGE_ARGS) | _ONE_VALUE | _LOOKUPS | ALWAYS_ARRAY
+"""Functions that read a range given to them as a whole, wherever the formula sits."""
+
+
+def _takes_range_at(name: str, i: int) -> bool:
+    rule = _RANGE_ARGS.get(name)
+    if rule is not None:
+        return rule(i)
+    # A function that reduces its arguments to one value folds an array in any of them.
+    return name in ALWAYS_ARRAY or name in _ONE_VALUE
+
 
 def _covers_cells(scan: _Scan, cell: CellRef, arg: ASTNode) -> bool:
     """True when ``arg`` may hand the function around it more than one cell: a
-    reference or name over several cells, or a LET/LAMBDA parameter (which can be
-    bound to one), reached through operators and functions that keep their shape."""
+    reference or name over several cells, a table column, or a LET/LAMBDA parameter
+    (which can be bound to one), reached through operators and functions that keep
+    their shape."""
     stack = [arg]
     while stack:
         node = stack.pop()
         if isinstance(node, RefNode):
-            if node.ref.upper().startswith(_LET_PARAMETER):
+            if node.ref.upper().startswith(_LET_PARAMETER) or _table_columns(node.ref):
                 return True
             definition = _name_def(scan, cell, node.ref)
             if definition is not None:
@@ -495,6 +628,94 @@ def _call_reasons(scan: _Scan, cell: CellRef, node: FunctionNode, seen: frozense
     return found
 
 
+def _array_calls(root: ASTNode, array_cell: bool) -> Iterator[FunctionNode]:
+    """The calls Excel evaluates in an array context: every call in an array formula,
+    and every call inside the arguments of an always-array function (``SUMPRODUCT``...)."""
+    stack: list[tuple[ASTNode, bool]] = [(root, array_cell)]
+    while stack:
+        node, in_array = stack.pop()
+        if isinstance(node, FunctionNode):
+            if in_array:
+                yield node
+            inner = in_array or function_name(node.name) in ALWAYS_ARRAY
+            stack.extend((arg, inner) for arg in node.args)
+        elif isinstance(node, BinaryNode):
+            stack.extend([(node.left, in_array), (node.right, in_array)])
+        elif isinstance(node, UnaryNode):
+            stack.append((node.operand, in_array))
+
+
+def _array_call_reasons(
+    scan: _Scan, cell: CellRef, node: FunctionNode, array_cell: bool
+) -> set[str]:
+    """Why a call Excel evaluates in an array context cannot be trusted to the engine.
+
+    An argument Excel computes per element (any argument of a one-value function, or a
+    non-range argument of a function that takes a range) is checked when it covers
+    several cells. Outside an array formula IronCalc reads it by implicit intersection
+    unless it is an array the engine computed (:func:`_intersected`). A one-value
+    function outside ``ARRAY_SAFE`` given an array answers an error or a single value
+    in either kind of cell.
+    """
+    name = function_name(node.name)
+    if name in _PER_CELL:
+        return set()  # refused already, as "NAME over a range"
+    found: set[str] = set()
+    for i, arg in enumerate(node.args):
+        if _takes_range_at(name, i):
+            continue
+        if not _covers_cells(scan, cell, arg):
+            continue
+        problem = None if array_cell else _intersected(scan, cell, arg)
+        if problem is not None:
+            found.add(problem)
+        elif name not in ARRAY_SAFE:
+            found.add(f"{ENGINE_LACKS_PREFIX}{name} over an array")
+    return found
+
+
+def _table_columns(ref: str) -> bool:
+    """True for a structured reference that can cover several cells (``T[x]``,
+    ``T[[#Data],[x]:[y]]``); False for one row of the table (``T[@x]``)."""
+    if not STRUCTURED.match(ref) or ref.count("[") != ref.count("]"):
+        return False
+    inner = ref[ref.index("[") :].lower()
+    return "@" not in inner and "#this row" not in inner
+
+
+def _intersected(scan: _Scan, cell: CellRef, arg: ASTNode) -> str | None:
+    """The implicit-intersection reason when IronCalc, outside an array formula, reads
+    ``arg`` as one cell where Excel computes each element; None when it does not.
+
+    The engine computes arithmetic and comparisons over ranges, and the functions in
+    ``ARRAY_SAFE``, element by element. A range written as the argument (also behind a
+    sign or a percent), and a reference or array returned by another function
+    (``INDEX(r,0,1)``, ``CHOOSE``, ``TRANSPOSE``) anywhere in it, it reads in line with
+    the formula.
+    """
+    top = arg
+    while isinstance(top, UnaryNode):
+        top = top.operand
+    if isinstance(top, RefNode):
+        if _table_columns(top.ref):
+            return IMPLICIT_RANGE
+        if not _range_ref(scan, cell, top):
+            return None
+        return IMPLICIT if _name_def(scan, cell, top.ref) is not None else IMPLICIT_RANGE
+    stack: list[ASTNode] = [top]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, BinaryNode):
+            stack.extend([node.left, node.right])
+        elif isinstance(node, UnaryNode):
+            stack.append(node.operand)
+        elif isinstance(node, FunctionNode):
+            name = function_name(node.name)
+            if name not in ARRAY_SAFE and _covers_cells(scan, cell, node):
+                return IMPLICIT_RANGE
+    return None
+
+
 def _formula_reasons(scan: _Scan, cell: CellRef, text: str) -> set[str]:
     root = parse_formula(text)
     if root is None:
@@ -506,6 +727,8 @@ def _tree_reasons(scan: _Scan, cell: CellRef, root: ASTNode, seen: frozenset[str
     """The refused patterns in a parsed formula of ``cell``, or in the body of a
     LAMBDA name it calls (``seen`` holds the names being scanned)."""
     found: set[str] = set()
+    array_cell = scan.graph.is_array_formula(cell)
+    array_calls = {id(call) for call in _array_calls(root, array_cell)}
     for node, exempt in _walk(root):
         if isinstance(node, RefNode):
             if _refers_to_self(scan, cell, node.ref):
@@ -521,7 +744,7 @@ def _tree_reasons(scan: _Scan, cell: CellRef, root: ASTNode, seen: frozenset[str
             if definition is not None and definition.relative:
                 # Excel reads it relative to this cell; the engine reads the stored text.
                 found.add(f"{RELATIVE_NAME}: {definition.name}")
-            if exempt or scan.graph.is_array_formula(cell):
+            if exempt or array_cell:
                 continue
             if definition is not None:
                 if kind == "cells" and _multi_cell_name(definition):
@@ -532,6 +755,8 @@ def _tree_reasons(scan: _Scan, cell: CellRef, root: ASTNode, seen: frozenset[str
         if not isinstance(node, FunctionNode):
             continue
         found |= _call_reasons(scan, cell, node, seen)
+        if id(node) in array_calls:
+            found |= _array_call_reasons(scan, cell, node, array_cell)
         name = function_name(node.name)
         spec = _lookup_spec(name, node.args)
         if spec is None:
