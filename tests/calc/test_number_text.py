@@ -179,7 +179,7 @@ def test_more_conversion_sites(make_book: Book, tmp_path: Path) -> None:
                 "B4": F(f'=IFERROR(FIND("5",{x}),0)', 3.0),
                 "B5": F('=TEXT(Inputs!B2,"0.00")', "1.50"),
                 "B6": F('=TEXT(Inputs!B2*1E15,"0")', "1500000000000000"),
-                "B7": F('=SUMPRODUCT(LEN(TEXT(D1:D2,"0")))', 2.0),
+                "B7": F('=SUMPRODUCT(LEN(TEXT(D1:D2*1,"0")))', 2.0),
                 "D1": 1,
                 "D2": 2,
             },

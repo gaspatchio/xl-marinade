@@ -416,6 +416,83 @@ def test_implicit_intersection_on_multi_cell_range(make_book: Book, ir_for: IrFo
         assert _c(a1) not in found, a1
 
 
+def test_array_arguments_the_engine_reads_as_one_cell(make_book: Book, ir_for: IrFor) -> None:
+    # Each refused shape gave a wrong number with status ok through calc: a sign or
+    # percent on a range, a reference or array from another function inside a one-value
+    # function, and an array in a non-range argument of a function that takes a range.
+    found = _scan(
+        make_book,
+        ir_for,
+        {
+            "A1": 4,
+            "A2": 9,
+            "A3": 16,
+            "B1": 10,
+            "B2": 20,
+            "B3": 30,
+            "C1": 1,
+            "C2": 3,
+            "D1": "a",
+            "D2": "a",
+            "D3": "b",
+            "E1": F("=SUMPRODUCT(ABS(-A1:A3)*B1:B3)", 700),
+            "E2": F("=SUMPRODUCT(SQRT(A1:A3%)*B1:B3)", 20),
+            "E3": F("=SUMPRODUCT(SQRT(INDEX(A1:B3,0,1))*B1:B3)", 200),
+            "E4": F("=SUMPRODUCT(SQRT(TRANSPOSE(A1:A3)*1)*B1:B3)", 200),
+            "E5": F("=SUMPRODUCT(SQRT(CHOOSE(1,A1:A3*1))*B1:B3)", 200),
+            "E6": F("=SUMPRODUCT(SUMIFS(B1:B3,D1:D3,D1:D3))", 100),
+            "E7": F("=SUMPRODUCT(1/COUNTIF(D1:D3,D1:D3))", 2),
+            "E8": F("=SUMPRODUCT(INDEX(B1:B3,C1:C2))", 40),
+            "E9": F("=SUMPRODUCT(IFERROR(LARGE(A1:A3,C1:C2),0))", 20),
+            "E10": F("=SUMPRODUCT(IF(A1:A3>5,A1:A3,0)*B1:B3)", 660),
+        },
+    )
+    assert _details(found, "E1") == [IMPLICIT_RANGE]
+    assert _details(found, "E2") == [IMPLICIT_RANGE]
+    assert _details(found, "E3") == [IMPLICIT_RANGE]
+    assert _details(found, "E4") == [IMPLICIT_RANGE]
+    assert _details(found, "E5") == [IMPLICIT_RANGE]
+    assert _details(found, "E6") == [IMPLICIT_RANGE]
+    assert _details(found, "E7") == [IMPLICIT_RANGE]
+    assert _details(found, "E8") == [IMPLICIT_RANGE]
+    assert _details(found, "E9") == [IMPLICIT_RANGE]
+    assert _details(found, "E10") == [IMPLICIT_RANGE]
+
+
+def test_array_arguments_the_engine_computes(make_book: Book, ir_for: IrFor) -> None:
+    lacks = "function IronCalc does not implement: "
+    found = _scan(
+        make_book,
+        ir_for,
+        {
+            "A1": 4,
+            "A2": 9,
+            "A3": 16,
+            "B1": 10,
+            "B2": 20,
+            "B3": 30,
+            "E1": F("=SUMPRODUCT(ROW(A1:A3)*B1:B3)", 140),
+            "E2": F("=SUMPRODUCT((ROW(A1:A3)-ROW(A1)+1)*B1:B3)", 140),
+            "E3": F("=SUMPRODUCT(SUMIF(A1:A3,A1:A3,B1:B3))", 60),
+            "E4": F("=SUMPRODUCT(SQRT(-(-A1:A3)*1)*B1:B3)", 200),
+            "E5": F("=SUMPRODUCT(SQRT(ABS(A1:A3*1))*B1:B3)", 200),
+            "E6": F("=SUMPRODUCT(INDEX(A1:B3,0,1)*B1:B3)", 700),
+            "E7": F("=SUMPRODUCT(CHOOSE(1,A1:A3)*B1:B3)", 700),
+            "E8": F("=SUMPRODUCT(--(-A1:A3),B1:B3)", -700),
+            "E9": F(ArrayFormula("E9", "=SUM(ROW(A1:A3)*B1:B3)"), 140),
+            "E10": F(ArrayFormula("E10", "=SUM(COLUMN(A1:C1))"), 6),
+            "E11": F(ArrayFormula("E11", "=SUM(SQRT(INDEX(A1:B3,0,1))*B1:B3)"), 200),
+            "E12": F(ArrayFormula("E12", "=SUM(ROUND(A1:A3,0)*B1:B3)"), 700),
+            "E13": F("=SUMPRODUCT(N(A1:A3)*1)", 29),
+        },
+    )
+    for a1 in ("E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E9", "E10", "E11"):
+        assert _c(a1) not in found, (a1, found.get(_c(a1)))
+    assert _details(found, "E12") == [f"{lacks}ROUND over an array"]
+    # Reported once, by the check that already knew N cannot take a range.
+    assert _details(found, "E13") == [f"{lacks}N over a range"]
+
+
 def test_always_array_functions_do_not_intersect(make_book: Book, ir_for: IrFor) -> None:
     found = _scan(
         make_book,
@@ -438,3 +515,58 @@ def test_always_array_functions_do_not_intersect(make_book: Book, ir_for: IrFor)
     assert _c("D1") not in found and _c("D2") not in found and _c("D5") not in found
     assert _details(found, "D3") == [IMPLICIT_RANGE]
     assert _details(found, "D4") == [IMPLICIT_RANGE]
+
+
+def test_one_value_function_given_a_range_in_an_array_context(
+    make_book: Book, ir_for: IrFor
+) -> None:
+    # Excel computes SQRT once per element inside SUMPRODUCT. IronCalc hands SQRT the
+    # range by implicit intersection unless the cell is an array formula: in line with
+    # the range it reads one cell, and agrees with Excel only while the cells are equal.
+    lacks = "function IronCalc does not implement: "
+    found = _scan(
+        make_book,
+        ir_for,
+        {
+            "A1": 4,
+            "A2": 4,
+            "A3": 4,
+            "B1": 10,
+            "B2": 20,
+            "B3": 30,
+            "C1": "P202312",
+            "C2": "P202401",
+            "C3": "P202402",
+            "D1": F("=SUMPRODUCT(SQRT(A1:A3)*B1:B3)", 120),
+            "D2": F("=SUMPRODUCT(SQRT(A1:A3*1)*B1:B3)", 120),
+            "D3": F("=SUMPRODUCT(ROUND(A1:A3*1,0)*B1:B3)", 240),
+            "D4": F("=SUMPRODUCT(SUM(A1:A3)*B1:B3)", 720),
+            "D5": F("=SUMPRODUCT(SQRT(rate)*B1:B3)", 120),
+            "D6": F(ArrayFormula("D6", "=SUM(SQRT(A1:A3)*B1:B3)"), 120),
+            "D7": F(ArrayFormula("D7", "=SUM(ISNUMBER(A1:A3)*B1:B3)"), 60),
+            "D8": F(
+                ArrayFormula("D8", "=SUM(IF(IFERROR(INT(RIGHT(C1:C3,6)),0)=202312,B1:B3,0))"),
+                10,
+            ),
+            "D9": F("=SUMPRODUCT(SQRT(A1)*B1:B3)", 120),
+            "D10": F("=SUMPRODUCT(IFERROR(INT(RIGHT(C1:C3,6)),0)*B1:B3)", 0),
+            "D11": F("=SUMPRODUCT(LARGE(A1:A3,1)*B1:B3)", 240),
+        },
+        names={"rate": "S!$A$1:$A$3"},
+    )
+    assert _details(found, "D1") == [IMPLICIT_RANGE]
+    assert _details(found, "D3") == [f"{lacks}ROUND over an array"]
+    assert _details(found, "D5") == ["implicit intersection on multi-cell name"]
+    assert _details(found, "D7") == [f"{lacks}ISNUMBER over an array"]
+    assert _details(found, "D10") == [IMPLICIT_RANGE]
+    for a1 in ("D2", "D4", "D6", "D8", "D9", "D11"):
+        assert _c(a1) not in found, a1
+
+
+def test_table_column_references() -> None:
+    from xl_marinade.calc.patterns import _table_columns
+
+    for ref in ("T[x]", "T[[#Data],[x]]", "T[[x]:[y]]", "T[#All]", "Tbl_1[Amount]"):
+        assert _table_columns(ref), ref
+    for ref in ("T[@x]", "T[[#This Row],[x]]", "A1:A3", "rate"):
+        assert not _table_columns(ref), ref
