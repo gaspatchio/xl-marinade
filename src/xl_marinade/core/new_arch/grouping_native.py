@@ -539,6 +539,26 @@ def _iter_int_chunks(items: list[int], chunk_size: int = 900) -> Iterable[list[i
         yield items[i : i + chunk_size]
 
 
+def _blob_ids_by_sha(conn: sqlite3.Connection, shas: Iterable[str]) -> dict[str, int]:
+    """Look up json_blobs ids for many shas, 900 at a time.
+
+    One ``IN (...)`` with a placeholder per sha fails with "too many SQL
+    variables" once a large workbook has more shas than SQLite's per-statement
+    limit (32,766 by default, 999 on older builds).
+    """
+    sha_list = list(shas)
+    blob_ids: dict[str, int] = {}
+    for i in range(0, len(sha_list), 900):
+        chunk = sha_list[i : i + 900]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT sha256, blob_id FROM json_blobs WHERE sha256 IN ({placeholders})",
+            chunk,
+        ).fetchall()
+        blob_ids.update({sha: blob_id for sha, blob_id in rows})
+    return blob_ids
+
+
 def _has_incoming_cell_edges(conn: sqlite3.Connection, cell_ids: list[int]) -> bool:
     if not cell_ids:
         return False
@@ -2194,12 +2214,7 @@ def _write_bindings_to_db(
             "INSERT OR IGNORE INTO json_blobs (sha256, json) VALUES (?, ?)",
             list(pending_value_json_by_sha.items()),
         )
-        placeholders = ",".join("?" for _ in pending_value_json_by_sha)
-        pending_blob_rows = conn.execute(
-            f"SELECT sha256, blob_id FROM json_blobs WHERE sha256 IN ({placeholders})",
-            list(pending_value_json_by_sha.keys()),
-        ).fetchall()
-        pending_value_blob_id_by_sha = {row_sha: blob_id for row_sha, blob_id in pending_blob_rows}
+        pending_value_blob_id_by_sha = _blob_ids_by_sha(conn, pending_value_json_by_sha)
 
     if pending_cells_by_address:
         pending_rows = sorted(
@@ -2235,12 +2250,7 @@ def _write_bindings_to_db(
 
     spatial_blob_ids: dict[str, int] = {}
     if spatial_json_by_sha:
-        placeholders = ",".join("?" for _ in spatial_json_by_sha)
-        rows = conn.execute(
-            f"SELECT sha256, blob_id FROM json_blobs WHERE sha256 IN ({placeholders})",
-            list(spatial_json_by_sha.keys()),
-        ).fetchall()
-        spatial_blob_ids = {sha: blob_id for sha, blob_id in rows}
+        spatial_blob_ids = _blob_ids_by_sha(conn, spatial_json_by_sha)
 
     cursor = conn.execute("SELECT blob_id FROM json_blobs WHERE sha256 = ?", (evidence_sha,))
     evidence_blob_id = cursor.fetchone()[0]
