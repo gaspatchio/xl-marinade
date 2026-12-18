@@ -14,6 +14,15 @@ schema is a versioned public contract.
   the bindings, after the grouping work had finished, and nothing was saved.
   The lookup now runs in chunks of 900. Output is unchanged for workbooks that
   extracted before.
+- **`marinade calc` names the cell a failure starts at, not the cells it flows
+  into.** When one cell failed the trust run, every cell downstream of it
+  failed too, and each was reported as a root. An output's `reasons` then
+  listed the first five failing cells by address, which were rarely the
+  cause: one `#VALUE!` flowing into thousands of cells had to be traced by
+  hand. A failing cell that reads a failing cell is now reported under the
+  cell where the chain starts. `trust_report.json` gains `failure_roots`: each
+  such cell with the number of failing cells downstream of it, most first.
+  `failures` still lists every failing cell, and statuses are unchanged.
 
 ## [0.8.1] - 2026-11-25
 

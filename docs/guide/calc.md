@@ -284,7 +284,7 @@ All in the `-o` directory, UTF-8, `\n` line endings, no timestamps.
 | `results.csv` | `policy_id`, `output` (`Sheet!A1`), `value`, `status`, `reasons`. One row per policy and output cell. |
 | `rows.csv` | With `--variables`: `policy`, `variable`, `period`, `value`, `status`, `reasons`. |
 | `paths.csv` | `policy_id`, `cell`, `family`, `kind`, `ordinal`, `outcome`, `exercised`. The branch or lookup edge each policy took, in the cells that fed its outputs: through the cells its dynamic references landed on for that policy, not the cell an `OFFSET` starts from or where it landed with the stored inputs; `ordinal` tells apart several probes of one kind in one cell; `exercised` is `true` when the trust run took it too. |
-| `trust_report.json` | `formula_cells`, `checked`, `reproduced`, `share`, `failures`, `refused_patterns`, `settings` (with `settings.refused`), `held_external_links`, `check_against` (`input_sets`, and `mismatches` with `input_set`, `cell`, `detail`, `stored`, `computed`, `relative_difference`), `probes_unplaced` (probes that could not be placed, for any reason) and `probes_over_cap` (those left out only because `--probe-cap` was reached). |
+| `trust_report.json` | `formula_cells`, `checked`, `reproduced`, `share`, `failures`, `failure_roots` (the failures where a chain starts, each with `cell`, `kind`, `detail` and `inherited_by`, the number of failing cells downstream of it; most first), `refused_patterns`, `settings` (with `settings.refused`), `held_external_links`, `check_against` (`input_sets`, and `mismatches` with `input_set`, `cell`, `detail`, `stored`, `computed`, `relative_difference`), `probes_unplaced` (probes that could not be placed, for any reason) and `probes_over_cap` (those left out only because `--probe-cap` was reached). |
 | `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, and per map field (`inputs`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it). |
 
 `marinade values` writes `rows.csv` and `run.json` (variables only). Its rows carry status
@@ -293,7 +293,9 @@ default `id`) when `--map` maps it, written as `policies.csv` would hold it (`55
 `TRUE`), so its rows join `calc`'s rows for the same input set.
 
 In `reasons`, each entry reads `kind@root:detail`, joined by `; `, in a stable order. The
-root is the cell the problem starts at; it can be upstream of the output.
+root is the cell the problem starts at; it can be upstream of the output. A cell that
+fails only because a cell it reads fails is not a root: an error in one cell that flows
+through thousands of others is reported at the one cell.
 
 ## Statuses
 
@@ -556,7 +558,7 @@ marinade calc model.xlsx --policies policies.csv --map map.json \
 marinade values model.xlsx --variables vars.json --map map.json -o stored/
 ```
 
-Read `trust_report.json` first (`share`, `failures`), then filter `results.csv` or
+Read `trust_report.json` first (`share`, `failure_roots`, `failures`), then filter `results.csv` or
 `rows.csv` on `status`. Only `ok` rows can be used as they stand.
 
 See the [CLI reference](../reference/cli.md) for every option.

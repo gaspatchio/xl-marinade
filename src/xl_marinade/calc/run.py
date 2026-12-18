@@ -97,7 +97,7 @@ from xl_marinade.calc.status import (
     same_path,
     unplaced_roots,
 )
-from xl_marinade.calc.trust import TrustResult, run_trust, same
+from xl_marinade.calc.trust import RootFailure, TrustResult, root_failures, run_trust, same
 from xl_marinade.errors import CalcError, CalcInputError, WorkbookRefused
 
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -565,6 +565,7 @@ def _trust_report(
     held: dict[CellRef, list[str]],
     check: dict[str, Any] | None,
     plan: ProbePlan | None = None,
+    roots: list[RootFailure] | None = None,
 ) -> dict[str, Any]:
     failures = (
         sorted(
@@ -582,6 +583,15 @@ def _trust_report(
         "failures": [
             {"cell": f.cell.a1(), "kind": f.reason.kind.value, "detail": f.reason.detail}
             for f in failures
+        ],
+        "failure_roots": [
+            {
+                "cell": r.failure.cell.a1(),
+                "kind": r.failure.reason.kind.value,
+                "detail": r.failure.reason.detail,
+                "inherited_by": r.inherited_by,
+            }
+            for r in (roots or [])
         ],
         "refused_patterns": [
             {"cell": cell.a1(), "detail": r.detail} for cell, rs in patterns.items() for r in rs
@@ -1126,6 +1136,7 @@ def calc(req: CalcRequest) -> CalcResult:
             skip=refused_cells | set(prepared.data_table_cells),
         )
         failing = {f.cell for f in trust.failures}
+        roots = root_failures(graph, trust.failures)
         evidence = ExercisedBuilder(plan, exclude=failing | set(patterns))
         evidence.add(read_probes(engine, plan))
 
@@ -1150,7 +1161,7 @@ def calc(req: CalcRequest) -> CalcResult:
         if check is not None:
             mismatches, check_record = _check_against(session, check, evidence)
         exercised = evidence.exercised
-        static = propagate_static(graph, _static_roots(trust, patterns, plan, prepared))
+        static = propagate_static(graph, _static_roots(roots, patterns, plan, prepared))
         with PolicyWriter(out / "results.csv", out / "paths.csv", rows_csv) as writer:
             _policy_loop(
                 session, policies, outputs, variables, exercised, static, mismatches, writer
@@ -1167,6 +1178,7 @@ def calc(req: CalcRequest) -> CalcResult:
             held=prepared.held_externals,
             check=check_record,
             plan=plan,
+            roots=roots,
         ),
     )
     write_run(
@@ -1258,7 +1270,7 @@ def _with_unheld_externals(
 
 
 def _static_roots(
-    trust: TrustResult,
+    failures: list[RootFailure],
     patterns: dict[CellRef, list[Reason]],
     plan: ProbePlan,
     prepared: PreparedCopy,
@@ -1273,8 +1285,9 @@ def _static_roots(
         if reason not in bucket:
             bucket.append(reason)
 
-    for failure in trust.failures:
-        add(failure.cell, failure.reason)
+    # Only where a chain of failures starts: the cells downstream are reached from it.
+    for root in failures:
+        add(root.failure.cell, root.failure.reason)
     for source in (patterns, unplaced_roots(plan)):
         for cell, reasons in source.items():
             for reason in reasons:

@@ -5,9 +5,15 @@ pytest.importorskip("ironcalc")
 from tests.calc.conftest import F, patch_book  # noqa: E402
 from xl_marinade.calc.engine import Engine  # noqa: E402
 from xl_marinade.calc.graph import WorkbookGraph  # noqa: E402
-from xl_marinade.calc.models import CellRef, ReasonKind  # noqa: E402
+from xl_marinade.calc.models import CellRef, Reason, ReasonKind  # noqa: E402
 from xl_marinade.calc.prepare import prepare_engine_copy  # noqa: E402
-from xl_marinade.calc.trust import TrustResult, run_trust, same  # noqa: E402
+from xl_marinade.calc.trust import (  # noqa: E402
+    TrustFailure,
+    TrustResult,
+    root_failures,
+    run_trust,
+    same,
+)
 
 
 def test_same():
@@ -155,3 +161,36 @@ def test_name_error_with_no_udf_upstream_stays_unsupported(make_book, ir_for, tm
     got = {f.cell: (f.reason.kind, f.reason.root) for f in res.failures}
     assert got[a1] == (ReasonKind.unsupported_function, a1)
     assert got[b1] == (ReasonKind.unsupported_function, b1)
+
+
+class _Chain:
+    """A stand-in graph: ``edges`` maps a cell to the cells that read it."""
+
+    def __init__(self, edges: dict[CellRef, list[CellRef]]) -> None:
+        self._succ = edges
+        self._pred: dict[CellRef, set[CellRef]] = {}
+        for src, dsts in edges.items():
+            for dst in dsts:
+                self._pred.setdefault(dst, set()).add(src)
+
+    def dependents(self, cell: CellRef) -> frozenset[CellRef]:
+        return frozenset(self._succ.get(cell, ()))
+
+    def precedents(self, cell: CellRef) -> frozenset[CellRef]:
+        return frozenset(self._pred.get(cell, ()))
+
+
+def _failure(cell: CellRef) -> TrustFailure:
+    return TrustFailure(cell, Reason(ReasonKind.engine_error, cell, "stored 1, engine '#VALUE!'"))
+
+
+def test_root_failures_two_roots_overlap_and_a_failing_loop() -> None:
+    a, b, c, d, x, y, ok = (CellRef("S", r, 1) for r in range(1, 8))
+    # a -> c, b -> c, c -> d; x <-> y loop with no failing entry; ok reads a but passes.
+    graph = _Chain({a: [c, ok], b: [c], c: [d], x: [y], y: [x]})
+    roots = root_failures(graph, [_failure(cell) for cell in (a, b, c, d, x, y)])  # type: ignore[arg-type]
+    assert [(r.failure.cell, r.inherited_by) for r in roots] == [(a, 2), (b, 2), (x, 1)]
+
+
+def test_root_failures_none() -> None:
+    assert root_failures(_Chain({}), []) == []  # type: ignore[arg-type]
