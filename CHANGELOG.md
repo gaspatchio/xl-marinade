@@ -7,6 +7,14 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Fixed
+- **`marinade document` confidence scores stay right on bindings with many
+  neighbours.** The scores that compare a binding with its parents and children
+  looked them all up in one statement, so a binding with more of them than SQLite's
+  variable limit (32,766 by default, 999 on older builds) hit "too many SQL
+  variables" and silently fell back to a neutral score. They are now looked up 900
+  at a time, as the binding writer has done since 0.8.2.
+
 ## [0.8.3] - 2026-12-18
 
 Two fixes to the experimental `marinade calc`. It no longer reports a wrong

@@ -103,6 +103,34 @@ class ConfidenceScores:
     classification_components: dict[str, float]
 
 
+_CHUNK = 900
+"""Bindings looked up per statement, under SQLite's oldest variable limit (999)."""
+
+
+def _overlay_column(
+    overlay_conn: sqlite3.Connection, column: str, binding_ids: list[str]
+) -> list[tuple[str]]:
+    """Non-null ``column`` of ``semantic_variables`` for ``binding_ids``, looked up in
+    chunks: one placeholder per binding would pass SQLite's per-statement variable
+    limit, and the scorers would fall back to a neutral score without saying so."""
+    out: list[tuple[str]] = []
+    for start in range(0, len(binding_ids), _CHUNK):
+        chunk = binding_ids[start : start + _CHUNK]
+        placeholders = ",".join("?" * len(chunk))
+        out.extend(
+            overlay_conn.execute(
+                f"""
+                SELECT {column}
+                FROM semantic_variables
+                WHERE binding_id IN ({placeholders})
+                AND {column} IS NOT NULL
+                """,
+                chunk,
+            ).fetchall()
+        )
+    return out
+
+
 def formula_label_match(formula: str | None, label: str) -> float:
     """
     Check if label keywords appear in formula.
@@ -181,16 +209,7 @@ def parent_context_fit(
 
         # Get parent labels from semantic overlay
         parent_ids = [p[0] for p in parents]
-        placeholders = ",".join("?" * len(parent_ids))
-        parent_labels = overlay_conn.execute(
-            f"""
-            SELECT label
-            FROM semantic_variables
-            WHERE binding_id IN ({placeholders})
-            AND label IS NOT NULL
-        """,
-            parent_ids,
-        ).fetchall()
+        parent_labels = _overlay_column(overlay_conn, "label", parent_ids)
 
         if not parent_labels:
             return 0.5  # No parent labels - neutral score
@@ -265,16 +284,7 @@ def child_context_fit(
 
         # Get child labels from semantic overlay
         child_ids = [c[0] for c in children]
-        placeholders = ",".join("?" * len(child_ids))
-        child_labels = overlay_conn.execute(
-            f"""
-            SELECT label
-            FROM semantic_variables
-            WHERE binding_id IN ({placeholders})
-            AND label IS NOT NULL
-        """,
-            child_ids,
-        ).fetchall()
+        child_labels = _overlay_column(overlay_conn, "label", child_ids)
 
         if not child_labels:
             return 0.5  # No child labels - neutral score
@@ -515,32 +525,14 @@ def role_coherence(
         parent_classes = []
         if parents:
             parent_ids = [p[0] for p in parents]
-            placeholders = ",".join("?" * len(parent_ids))
-            parent_rows = overlay_conn.execute(
-                f"""
-                SELECT actuarial_class
-                FROM semantic_variables
-                WHERE binding_id IN ({placeholders})
-                AND actuarial_class IS NOT NULL
-            """,
-                parent_ids,
-            ).fetchall()
+            parent_rows = _overlay_column(overlay_conn, "actuarial_class", parent_ids)
             parent_classes = [r[0] for r in parent_rows]
 
         # Get child classifications
         child_classes = []
         if children:
             child_ids = [c[0] for c in children]
-            placeholders = ",".join("?" * len(child_ids))
-            child_rows = overlay_conn.execute(
-                f"""
-                SELECT actuarial_class
-                FROM semantic_variables
-                WHERE binding_id IN ({placeholders})
-                AND actuarial_class IS NOT NULL
-            """,
-                child_ids,
-            ).fetchall()
+            child_rows = _overlay_column(overlay_conn, "actuarial_class", child_ids)
             child_classes = [r[0] for r in child_rows]
 
         # Check role coherence based on expected flow
