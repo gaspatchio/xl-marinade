@@ -512,10 +512,13 @@ class WorkbookGraph:
     def set_formula(self, cell: CellRef, text: str) -> None:
         """Replace a formula cell's text (without ``=``) where the engine copy holds a
         rewritten formula, so the probes are planned from what the engine computes.
-        The edges are left as they are."""
+        The edges are left as they are. The cell gets a family of its own: its probes
+        then count only for itself, and a copied-down sibling that reads real dates
+        does not vouch for a branch that reads the rewritten text."""
         if cell not in self._formula:
             raise KeyError(f"{cell.a1()} holds no formula")
         self._formula[cell] = text
+        self._family[cell] = f"{cell.sheet}|{cell.a1()}|{text}"
 
     def formula_cells(self) -> list[CellRef]:
         """Every formula cell, sorted: cells holding a formula, and every other cell of

@@ -12,7 +12,9 @@ import pytest
 
 ironcalc = pytest.importorskip("ironcalc")
 
-from tests.calc.conftest import F  # noqa: E402
+import re  # noqa: E402
+
+from tests.calc.conftest import F, patch_book  # noqa: E402
 from tests.calc.test_run import _req, _results  # noqa: E402
 from xl_marinade.calc import calc  # noqa: E402
 from xl_marinade.calc.date_text import (  # noqa: E402
@@ -314,3 +316,60 @@ def test_a_call_under_an_error_catcher_is_not_rewritten(make_book: Book, tmp_pat
     assert got["B1"]["status"] == "refused", got["B1"]
     assert "silently_wrong" in got["B1"]["reasons"], got["B1"]
     assert "reads date text the engine may read differently" in got["B1"]["reasons"]
+
+
+def test_a_cell_of_an_array_range_is_not_date_text(make_book: Book, tmp_path: Path) -> None:
+    """Calc!C2 holds text in the file, but Excel computes it from the array formula in
+    C1 (``{=Inputs!C1:C2}``), and Inputs!C2 is an input: its date follows the policy."""
+    book = make_book(
+        "arr",
+        {
+            "Inputs": {"A1": "x", "B1": 4, "C1": "label", "C2": "December 2023"},
+            "Calc": {
+                "C1": F("=Inputs!C1:C2", "label"),
+                "C2": "December 2023",
+                "B1": F("=YEAR(C2)+Inputs!B1", 2027),
+            },
+        },
+    )
+
+    def arrayize(xml: str) -> str:
+        anchored = xml.replace(
+            "<f>Inputs!C1:C2</f>", '<f t="array" ref="C1:C2">Inputs!C1:C2</f>', 1
+        )
+        cell = re.compile(r'<c r="C2"[^>]*>.*?</c>', re.S)
+        assert anchored != xml and cell.search(anchored), xml
+        return cell.sub('<c r="C2" t="str"><v>December 2023</v></c>', anchored, count=1)
+
+    book = patch_book(
+        book, book.with_name("arr2.xlsx"), edit={"xl/worksheets/sheet2.xml": arrayize}
+    )
+    imap = {"id_field": "id", "fields": {"x": "Inputs!B1", "start": "Inputs!C2"}}
+    got = _results(
+        calc(_req(tmp_path, book, "id,x,start\n1,4,2030-12-01\n", outputs=["Calc!B1"], imap=imap))
+    )
+    # Never 2023 + 4 marked ok: the policy's date is 1 Dec 2030.
+    row = got[("1", "Calc!B1")]
+    assert not (row["status"] == "ok" and float(row["value"]) == 2027.0), row
+
+
+def test_a_sibling_reading_a_real_date_does_not_vouch_for_a_rewrite(
+    make_book: Book, tmp_path: Path
+) -> None:
+    """B1 and B2 are one copied-down formula. B2 reads a real date and took the TRUE arm
+    in the trust run; B1 reads rewritten text and did not, so it stays unverified."""
+    got = _run(
+        make_book,
+        tmp_path,
+        {
+            "A1": "31-12-2023",
+            "A2": 45291,
+            "C1": F("=Inputs!B1", 4),
+            "C2": 9,
+            "B1": F("=IF(C1>5,YEAR(A1),0)", 0),
+            "B2": F("=IF(C2>5,YEAR(A2),0)", 2023),
+        },
+        "id,x\n1,9\n",
+    )
+    assert (got["B1"]["status"], float(got["B1"]["value"])) == ("unverified_path", 2023.0)
+    assert got["B2"]["status"] == "ok", got["B2"]

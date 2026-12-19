@@ -180,6 +180,25 @@ def _external_cache(z: zipfile.ZipFile, link_parts: list[str]) -> _ExtCache:
     return cache
 
 
+def array_ranges(src: Path) -> list[ArrayRange]:
+    """Every array formula's range in ``src``, read from the sheet XML (the IR records
+    only each anchor). The same ranges :func:`prepare_engine_copy` reports.
+
+    Raises:
+        CalcInputError: if ``src`` is not a readable xlsx package.
+    """
+    try:
+        with zipfile.ZipFile(src) as z:
+            sheets, _ = _workbook_parts(z)
+            out: list[ArrayRange] = []
+            for part, sheet in sheets.items():
+                if part in z.namelist():
+                    out.extend(_array_ranges(z.read(part).decode("utf-8"), sheet))
+    except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+        raise CalcInputError(f"cannot read workbook {src}: {exc}") from exc
+    return sorted(out, key=lambda a: a.anchor)
+
+
 def count_external_refs(formula: str) -> int:
     """How many references into other workbooks ``formula`` holds (strings skipped).
 

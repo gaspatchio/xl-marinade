@@ -219,6 +219,8 @@ _GUARDS = frozenset(
         "ISNONTEXT",
         "ISLOGICAL",
         "ISBLANK",
+        "ISREF",
+        "TYPE",
         "ERROR.TYPE",
         "AGGREGATE",
         "COUNT",
@@ -262,7 +264,8 @@ def date_text_swaps(
     text (quoted, as a formula literal) to put in their place.
 
     A reference qualifies when it points at one constant text cell that is not an input
-    (an input changes per policy) and that :func:`read_date_text` reads, and no use of
+    (an input changes per policy) or a cell of an array formula's range (the graph must
+    hold the arrays already) and that :func:`read_date_text` reads, and no use of
     it as a date argument in the formula sits under an error-catching function.
     """
     out: dict[CellRef, dict[str, str]] = {}
@@ -281,7 +284,12 @@ def date_text_swaps(
             if ref.casefold() in guarded:
                 continue
             source = _ref_cell(graph, cell, ref)
-            if source is None or source in moving or graph.formula(source) is not None:
+            if (
+                source is None
+                or source in moving
+                or graph.formula(source) is not None
+                or graph.array_anchor(source) is not None
+            ):
                 continue
             stored = graph.stored(source)
             when = read_date_text(stored) if isinstance(stored, str) else None

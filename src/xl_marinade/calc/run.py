@@ -65,7 +65,12 @@ from xl_marinade.calc.patterns import (
     input_dependent_lookups,
     scan_patterns,
 )
-from xl_marinade.calc.prepare import PreparedCopy, count_external_refs, prepare_engine_copy
+from xl_marinade.calc.prepare import (
+    PreparedCopy,
+    array_ranges,
+    count_external_refs,
+    prepare_engine_copy,
+)
 from xl_marinade.calc.probes import (
     ProbeKind,
     ProbePlan,
@@ -1108,6 +1113,8 @@ def calc(req: CalcRequest) -> CalcResult:
     with tempfile.TemporaryDirectory(prefix="marinade-calc-") as tmp:
         work = Path(tmp)
         graph = open_graph(req.workbook, req.ir, work / "ir")
+        # Before the date-text swaps: a cell in an array's range is computed, not text.
+        graph.add_arrays(array_ranges(req.workbook))
         prepared = prepare_engine_copy(
             req.workbook,
             work / "engine.xlsx",
@@ -1116,7 +1123,6 @@ def calc(req: CalcRequest) -> CalcResult:
         )
         for cell, swaps in prepared.date_text.items():
             graph.set_formula(cell, replace_date_args(graph.formula(cell) or "", swaps))
-        graph.add_arrays(prepared.arrays)
         variables, outputs, inputs = _resolve_targets(graph, specs, targets, input_map.fields)
         static_up = frozenset(graph.upstream(outputs))
         input_use = _input_use(graph, inputs, static_up, input_map.id_field or "id")
