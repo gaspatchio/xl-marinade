@@ -388,6 +388,11 @@ class WorkbookGraph:
                 out.append((sheet, r1, c1, r2, c2))
         return out
 
+    def ref_rects(self, cell: CellRef, ref: str) -> list[_Rect]:
+        """The rectangles a reference in ``cell``'s formula covers: a cell, a range, a
+        whole row or column, or a defined name over cells (not a relative one)."""
+        return self._ref_rects(cell, ref)
+
     def _add_rect_edges(self, cell: CellRef, rects: list[_Rect], max_row: dict[str, int]) -> None:
         for sheet, r1, c1, r2, c2 in rects:
             if (r1, c1) == (r2, c2):

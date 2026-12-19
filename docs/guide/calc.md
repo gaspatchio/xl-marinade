@@ -537,6 +537,7 @@ conversion inside an array formula, `LET`/`LAMBDA`, or beyond `--probe-cap`.
 | Iterative calculation | Circular cells refused as usual; the report records the setting. |
 | Manual calculation mode | Recorded, not refused; stale stored values show as mismatches. |
 | `TODAY`, `NOW` | Refused unless `--as-of`. |
+| Date text such as `December 2023`, `1-Dec-2023` or `31-12-2023` read by a date function (`YEAR`, `MONTH`, `DAY`, `EDATE`, `EOMONTH`, `DATEDIF`, `YEARFRAC`, `DAYS`, `NETWORKDAYS`, `WORKDAY` and the like) | IronCalc reads only ISO and US month-day-year text. When the argument is a constant cell (not an input) whose text can mean only one date (a month name in English or Dutch with a four-digit year, or numbers with a four-digit year and a day over 12), the engine copy reads it as that date; the trust run checks each such cell against Excel's value. Anything else that reads date text (arithmetic such as `A1+1`, `01-02-2023`, `Dec-23`, an input cell) is refused as before, and the reason names the date text: enter it as a date, or as `yyyy-mm-dd` text. |
 
 Known IronCalc 0.9.1 gaps, each with a synthetic reproduction and the way `calc` handles
 it, are listed in `ref/calc/upstream/` in the repository.
