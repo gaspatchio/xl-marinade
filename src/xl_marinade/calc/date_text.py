@@ -4,9 +4,14 @@ Excel reads text such as ``"December 2023"`` or ``"31-12-2023"`` as a date when 
 function takes it (``YEAR``, ``EDATE``, ``DATEDIF``...). IronCalc reads only ISO
 (``2023-12-31``) and US (``12/31/2023``) text, and gives ``#VALUE!`` for the rest. When
 a date function's argument is a reference to a constant cell holding date text with
-one reading, the engine copy gets that argument as ISO text instead. The trust run
-still checks every rewritten cell against the value Excel stored, so a reading Excel
-did not make (a locale that reads the text differently, or not at all) fails there.
+one reading, the engine copy (``prepare.py``) and the graph the probes are planned from
+both get that argument as ISO text instead.
+
+Every reading accepted here has one date, so a locale that reads the text differently
+does not read it at all: Excel gives ``#VALUE!``. That error reaches the cell's stored
+value unless an error-catching function sits around the call, so such calls are left
+alone, and the trust run checks every rewritten cell against the value Excel stored.
+A rewrite in a branch the stored inputs do not take is probed like any other branch.
 """
 
 from __future__ import annotations
@@ -14,11 +19,14 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator
 from datetime import date
+from typing import TYPE_CHECKING
 
-from xl_marinade.calc.formula_ast import function_name, iter_nodes, parse_formula
-from xl_marinade.calc.graph import WorkbookGraph
+from xl_marinade.calc.formula_ast import function_name, parse_formula
 from xl_marinade.calc.models import CellRef
-from xl_marinade.core.parser import FunctionNode, RefNode
+from xl_marinade.core.parser import ASTNode, BinaryNode, FunctionNode, RefNode, UnaryNode
+
+if TYPE_CHECKING:  # graph imports prepare, which imports this module
+    from xl_marinade.calc.graph import WorkbookGraph
 
 # Date functions and the argument positions that take a date.
 DATE_ARGS: dict[str, frozenset[int]] = {
@@ -148,10 +156,19 @@ def _arg_spans(formula: str, open_paren: int) -> list[tuple[int, int]] | None:
 
 
 def _calls(formula: str) -> Iterator[re.Match[str]]:
-    """Function-call openings outside string literals and quoted sheet names."""
+    """Function-call openings outside string literals, quoted sheet names and the
+    brackets of structured references (``T[YEAR(A1)]`` names a column)."""
     i = 0
     while i < len(formula):
         ch = formula[i]
+        if ch == "[":
+            depth = 0
+            while i < len(formula):
+                depth += {"[": 1, "]": -1}.get(formula[i], 0)
+                i += 1
+                if depth == 0:
+                    break
+            continue
         if ch in "\"'":
             close = formula.find(ch, i + 1)
             while close != -1 and formula[close + 1 : close + 2] == ch:
@@ -187,6 +204,31 @@ def replace_date_args(formula: str, swaps: dict[str, str]) -> str:
     return formula
 
 
+# Functions that turn an error into a value. Excel in a locale that does not read the
+# date text gives #VALUE!; under one of these the cell's stored value need not show it,
+# so the trust run could not catch a reading Excel did not make.
+_GUARDS = frozenset(
+    {
+        "IFERROR",
+        "IFNA",
+        "ISERROR",
+        "ISERR",
+        "ISNA",
+        "ISNUMBER",
+        "ISTEXT",
+        "ISNONTEXT",
+        "ISLOGICAL",
+        "ISBLANK",
+        "ERROR.TYPE",
+        "AGGREGATE",
+        "COUNT",
+        "COUNTA",
+        "N",
+        "T",
+    }
+)
+
+
 def _ref_cell(graph: WorkbookGraph, cell: CellRef, ref: str) -> CellRef | None:
     rects = graph.ref_rects(cell, ref)
     if len(rects) != 1:
@@ -195,44 +237,56 @@ def _ref_cell(graph: WorkbookGraph, cell: CellRef, ref: str) -> CellRef | None:
     return CellRef(sheet, r1, c1) if (r1, c1) == (r2, c2) else None
 
 
-def date_text_rewrites(graph: WorkbookGraph, *, inputs: Collection[CellRef]) -> dict[CellRef, str]:
-    """Formula cells to set in the engine, with the formula (without ``=``) that reads
-    their date text as ISO text.
+def _date_refs(node: ASTNode, guarded: bool = False) -> Iterator[tuple[str, bool]]:
+    """Each reference that is a date argument of a :data:`DATE_ARGS` call, and whether
+    an error-catching function (:data:`_GUARDS`) encloses it."""
+    if isinstance(node, FunctionNode):
+        name = function_name(node.name)
+        positions = DATE_ARGS.get(name, frozenset())
+        inner = guarded or name in _GUARDS
+        for i, arg in enumerate(node.args):
+            if i in positions and isinstance(arg, RefNode):
+                yield arg.ref, guarded
+            yield from _date_refs(arg, inner)
+    elif isinstance(node, BinaryNode):
+        yield from _date_refs(node.left, guarded)
+        yield from _date_refs(node.right, guarded)
+    elif isinstance(node, UnaryNode):
+        yield from _date_refs(node.operand, guarded)
 
-    Only a reference to a constant text cell that is not an input (inputs change per
-    policy) and that :func:`read_date_text` reads is replaced. Array formulas are left
-    alone: setting one cell would break the array.
+
+def date_text_swaps(
+    graph: WorkbookGraph, *, inputs: Collection[CellRef]
+) -> dict[CellRef, dict[str, str]]:
+    """Per formula cell, the references to replace in date arguments, with the ISO
+    text (quoted, as a formula literal) to put in their place.
+
+    A reference qualifies when it points at one constant text cell that is not an input
+    (an input changes per policy) and that :func:`read_date_text` reads, and no use of
+    it as a date argument in the formula sits under an error-catching function.
     """
-    out: dict[CellRef, str] = {}
+    out: dict[CellRef, dict[str, str]] = {}
     moving = set(inputs)
     for cell in graph.formula_cells():
         text = graph.formula(cell)
-        if text is None or graph.array_anchor(cell) is not None or graph.is_array_formula(cell):
-            continue
-        if not any(f"{name}(" in text.upper() for name in DATE_ARGS):
+        if text is None or not any(f"{name}(" in text.upper() for name in DATE_ARGS):
             continue
         root = parse_formula(text)
         if root is None:
             continue
+        uses = list(_date_refs(root))
+        guarded = {ref.casefold() for ref, under_guard in uses if under_guard}
         swaps: dict[str, str] = {}
-        for node in iter_nodes(root):
-            if not isinstance(node, FunctionNode):
+        for ref, _ in uses:
+            if ref.casefold() in guarded:
                 continue
-            positions = DATE_ARGS.get(function_name(node.name), frozenset())
-            for i, arg in enumerate(node.args):
-                if i not in positions or not isinstance(arg, RefNode):
-                    continue
-                source = _ref_cell(graph, cell, arg.ref)
-                if source is None or source in moving or graph.formula(source) is not None:
-                    continue
-                stored = graph.stored(source)
-                if not isinstance(stored, str) or stored.startswith("#"):
-                    continue
-                when = read_date_text(stored)
-                if when is not None:
-                    swaps[arg.ref] = f'"{when.isoformat()}"'
+            source = _ref_cell(graph, cell, ref)
+            if source is None or source in moving or graph.formula(source) is not None:
+                continue
+            stored = graph.stored(source)
+            when = read_date_text(stored) if isinstance(stored, str) else None
+            if when is not None:
+                swaps[ref] = f'"{when.isoformat()}"'
         if swaps:
-            new = replace_date_args(text, swaps)
-            if new != text:
-                out[cell] = new
+            out[cell] = swaps
     return out

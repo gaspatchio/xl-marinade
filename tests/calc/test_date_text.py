@@ -235,3 +235,82 @@ def test_a_rewrite_in_a_branch_the_trust_run_did_not_take_is_not_ok(
     row = got[("1", "Calc!B1")]
     assert (row["status"], float(row["value"])) == ("unverified_path", 2023.0), row
     assert "unexercised_branch" in row["reasons"], row
+
+
+def test_structured_reference_brackets_are_not_rewritten() -> None:
+    # ``YEAR(A1)`` is a legal table column name.
+    assert replace_date_args("T1[YEAR(A1)]+YEAR(A1)", {"A1": ISO}) == f"T1[YEAR(A1)]+YEAR({ISO})"
+
+
+def _run(
+    make_book: Book, tmp_path: Path, calc_cells: dict[str, object], policies: str, **kw: object
+) -> dict[str, dict[str, str]]:
+    book = make_book("case", {"Inputs": {"A1": "x", "B1": 4}, "Calc": calc_cells})
+    imap = {"id_field": "id", "fields": {"x": "Inputs!B1"}}
+    outputs = [f"Calc!{c}" for c, v in calc_cells.items() if isinstance(v, F)]
+    got = _results(calc(_req(tmp_path, book, policies, outputs=outputs, imap=imap, **kw)))
+    return {out.split("!")[1]: row for (_, out), row in got.items()}
+
+
+def test_a_rewrite_keeps_the_as_of_date(make_book: Book, tmp_path: Path) -> None:
+    """The date text is swapped in the engine copy before TODAY() becomes --as-of."""
+    got = _run(
+        make_book,
+        tmp_path,
+        {
+            "A1": "1 December 2023",
+            "B1": F('=Inputs!B1*DATEDIF(A1,TODAY(),"y")', 4),
+        },
+        "id,x\n1,9\n",
+        as_of=date(2025, 6, 30),
+    )
+    # 1 Dec 2023 to 30 Jun 2025 is one whole year: 9 * 1.
+    assert (got["B1"]["status"], float(got["B1"]["value"])) == ("ok", 9.0), got["B1"]
+
+
+def test_branches_reading_date_text_are_probed(make_book: Book, tmp_path: Path) -> None:
+    """Probes are planned from the rewritten text, so a branch condition that reads
+    date text still tells which arm the trust run took."""
+    got = _run(
+        make_book,
+        tmp_path,
+        {
+            "A1": "31-12-2023",
+            # YEAR - 2018 = 5: the trust run (x=4) takes the TRUE arm, the policy
+            # (x=9) the FALSE arm, which the trust run never ran.
+            "B1": F("=IF(YEAR(A1)-2018>Inputs!B1,0,YEAR(A1))", 0),
+            "B2": F("=IF(YEAR(A1)-2018>Inputs!B1,0,Inputs!B1*2)", 0),
+        },
+        "id,x\n1,9\n",
+    )
+    assert (got["B1"]["status"], float(got["B1"]["value"])) == ("unverified_path", 2023.0)
+    assert (got["B2"]["status"], float(got["B2"]["value"])) == ("unverified_path", 18.0)
+    assert "unexercised_branch" in got["B1"]["reasons"]
+
+
+def test_rounding_near_a_flip_is_seen_through_a_rewrite(make_book: Book, tmp_path: Path) -> None:
+    # YEARFRAC(1 Dec 2023, 1 Mar 2024) is 0.25 on the 30/360 basis: 0.25 * 2 = 0.5,
+    # exactly where ROUND flips.
+    got = _run(
+        make_book,
+        tmp_path,
+        {"A1": "December 2023", "B1": F("=ROUND(YEARFRAC(A1,DATE(2024,3,1))*Inputs!B1,0)", 1)},
+        "id,x\n1,2\n",
+    )
+    assert got["B1"]["status"] == "uncertain", got["B1"]
+    assert "near_rounding_flip" in got["B1"]["reasons"], got["B1"]
+
+
+def test_a_call_under_an_error_catcher_is_not_rewritten(make_book: Book, tmp_path: Path) -> None:
+    """Excel in a locale that does not read "mei" gives #VALUE!, which IFERROR would
+    hide from the stored value; so calc leaves the call to the engine, and the trust
+    run sees the engine's fallback differ from the stored 2023 + 4."""
+    got = _run(
+        make_book,
+        tmp_path,
+        {"A1": "1 mei 2023", "B1": F("=IFERROR(YEAR(A1),0)+Inputs!B1", 2027)},
+        "id,x\n1,9\n",
+    )
+    assert got["B1"]["status"] == "refused", got["B1"]
+    assert "silently_wrong" in got["B1"]["reasons"], got["B1"]
+    assert "reads date text the engine may read differently" in got["B1"]["reasons"]

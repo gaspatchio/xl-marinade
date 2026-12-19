@@ -27,7 +27,7 @@ from xl_marinade.calc.config import (
     load_variables,
     parse_outputs,
 )
-from xl_marinade.calc.date_text import date_text_rewrites, read_date_text
+from xl_marinade.calc.date_text import date_text_swaps, read_date_text, replace_date_args
 from xl_marinade.calc.engine import (
     Engine,
     EngineValue,
@@ -40,6 +40,7 @@ from xl_marinade.calc.models import (
     ArrayRange,
     CellRef,
     CheckAgainst,
+    InputMap,
     Policy,
     Reason,
     ReasonKind,
@@ -1107,7 +1108,14 @@ def calc(req: CalcRequest) -> CalcResult:
     with tempfile.TemporaryDirectory(prefix="marinade-calc-") as tmp:
         work = Path(tmp)
         graph = open_graph(req.workbook, req.ir, work / "ir")
-        prepared = prepare_engine_copy(req.workbook, work / "engine.xlsx", as_of=req.as_of)
+        prepared = prepare_engine_copy(
+            req.workbook,
+            work / "engine.xlsx",
+            as_of=req.as_of,
+            date_text=date_text_swaps(graph, inputs=_moving_cells(graph, input_map, check)),
+        )
+        for cell, swaps in prepared.date_text.items():
+            graph.set_formula(cell, replace_date_args(graph.formula(cell) or "", swaps))
         graph.add_arrays(prepared.arrays)
         variables, outputs, inputs = _resolve_targets(graph, specs, targets, input_map.fields)
         static_up = frozenset(graph.upstream(outputs))
@@ -1131,8 +1139,6 @@ def calc(req: CalcRequest) -> CalcResult:
             moving.add(_input_cell(graph, check.selector, "selector"))
         with quiet_native_output():
             engine = Engine.load(prepared.path, req.workbook)
-            for cell, formula in date_text_rewrites(graph, inputs=moving).items():
-                engine.set_formula(cell, formula)
         # Refused cells refuse their dependants anyway: probing them would only use up
         # the cap (and their readings vouch for nothing).
         upstream = [c for c in static_up if graph.formula(c) is not None and c not in patterns]
@@ -1148,6 +1154,7 @@ def calc(req: CalcRequest) -> CalcResult:
         refused_cells = set(patterns) | {m for a in patterns for m in graph.array_members(a)}
         trust = _with_date_text_hints(
             graph,
+            set(prepared.date_text),
             run_trust(
                 engine,
                 graph,
@@ -1289,7 +1296,26 @@ def _with_unheld_externals(
     return {cell: sorted(rs, key=reason_key) for cell, rs in sorted(out.items())}
 
 
-def _with_date_text_hints(graph: WorkbookGraph, trust: TrustResult) -> TrustResult:
+def _moving_cells(
+    graph: WorkbookGraph, input_map: InputMap, check: CheckAgainst | None
+) -> set[CellRef]:
+    """The cells policies set: mapped inputs and the selector. Targets that do not
+    resolve are skipped here; :func:`_resolve_targets` reports them."""
+    targets = [(target, f"map field {name!r}") for name, target in input_map.fields.items()]
+    if check is not None and check.selector is not None:
+        targets.append((check.selector, "selector"))
+    cells: set[CellRef] = set()
+    for target, what in targets:
+        try:
+            cells.add(_input_cell(graph, target, what))
+        except CalcInputError:
+            continue
+    return cells
+
+
+def _with_date_text_hints(
+    graph: WorkbookGraph, rewritten: set[CellRef], trust: TrustResult
+) -> TrustResult:
     """``trust`` with each engine error or wrong value that reads date text from a
     constant cell saying so: the engine reads only ISO and US date text, and calc
     rewrites only text with one reading, for the date functions
@@ -1297,7 +1323,10 @@ def _with_date_text_hints(graph: WorkbookGraph, trust: TrustResult) -> TrustResu
     failures: list[TrustFailure] = []
     for failure in trust.failures:
         reason = failure.reason
-        if reason.kind in (ReasonKind.engine_error, ReasonKind.silently_wrong):
+        date_error = reason.kind is ReasonKind.engine_error and "engine '#VALUE!'" in reason.detail
+        if failure.cell not in rewritten and (
+            date_error or reason.kind is ReasonKind.silently_wrong
+        ):
             texts = [
                 p
                 for p in sorted(graph.precedents(failure.cell))

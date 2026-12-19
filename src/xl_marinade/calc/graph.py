@@ -509,6 +509,14 @@ class WorkbookGraph:
         """A1 formula text without ``=``, or None for a constant or unknown cell."""
         return self._formula.get(cell)
 
+    def set_formula(self, cell: CellRef, text: str) -> None:
+        """Replace a formula cell's text (without ``=``) where the engine copy holds a
+        rewritten formula, so the probes are planned from what the engine computes.
+        The edges are left as they are."""
+        if cell not in self._formula:
+            raise KeyError(f"{cell.a1()} holds no formula")
+        self._formula[cell] = text
+
     def formula_cells(self) -> list[CellRef]:
         """Every formula cell, sorted: cells holding a formula, and every other cell of
         an array formula's range (see :meth:`add_arrays`)."""
