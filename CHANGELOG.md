@@ -7,6 +7,13 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-20
+
+Two fixes. The experimental `marinade calc` now reads date text such as
+`December 2023` where a date function takes it, instead of refusing the cell, and
+`marinade document` confidence scores no longer fall back to a neutral score on
+bindings with many neighbours. The output schema is unchanged at 3.0.
+
 ### Fixed
 - **`marinade calc` reads date text such as `December 2023` where a date function
   takes it.** Excel reads `YEAR` of a cell holding `December 2023` as 2023; IronCalc
@@ -16,10 +23,9 @@ schema is a versioned public contract.
   four-digit year and a day over 12), the engine now reads it as that date, and the
   trust run checks every such cell against the value Excel stored. Only calls whose
   surrounding functions pass errors on are converted (not under `IFERROR` or a
-  `COUNTIF` criterion, for example). Date text with
-  two readings (`01-02-2023`), no four-digit year, in arithmetic or in an input cell
-  is still refused, and the reason now names the text and says how to enter it.
-  Reported by Klaas Stijnen.
+  `COUNTIF` criterion, for example). Date text with two readings (`01-02-2023`), no
+  four-digit year, in arithmetic or in an input cell is still refused, and the
+  reason now names the text and says how to enter it. Reported by Klaas Stijnen.
 - **`marinade document` confidence scores stay right on bindings with many
   neighbours.** The scores that compare a binding with its parents and children
   looked them all up in one statement, so a binding with more of them than SQLite's
