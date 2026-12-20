@@ -205,22 +205,23 @@ def test_each_cell_is_reset_between_policies(make_book: Book, tmp_path: Path) ->
     assert run["vectors"]["prem"]["blank"] == "stored"
 
 
-def test_blank_clear_clears_the_cell(make_book: Book, tmp_path: Path) -> None:
-    book = _book(make_book)
-    res = calc(
-        _req(
-            tmp_path,
-            book,
-            f"{HEADER}\nA,2,200,200,200,200,200\nB,2,300,300,,,\n",
-            imap=_map(blank="clear"),
-        )
+def test_blank_clear_is_refused_at_load(tmp_path: Path) -> None:
+    # A cleared cell would read as 0, and the engine reads an empty date cell
+    # differently from Excel, so "clear" is not offered: the map is refused by name.
+    path = _write(
+        tmp_path,
+        "map.json",
+        json.dumps(
+            {"fields": {"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blank": "clear"}}}
+        ),
     )
-    got = _results(res)
-    assert float(got[("A", "Proj!C9")]["value"]) == _total([200] * 5)
-    assert float(got[("B", "Proj!C9")]["value"]) == _total([300, 300, 0, 0, 0])
-    assert float(got[("B", "Proj!C7")]["value"]) == 0
-    run = json.loads(res.run_json.read_text(encoding="utf-8"))
-    assert run["vectors"]["prem"]["blank"] == "clear"
+    with pytest.raises(
+        CalcInputError,
+        match=r"map field 'prem': \"blank\": \"clear\" is not supported; only \"blank\": "
+        r"\"stored\" is\. Blank cells cannot be cleared yet because the engine reads an "
+        r"empty date cell differently from Excel",
+    ):
+        load_input_map(path)
 
 
 def test_a_value_outside_one_cells_dropdown_refuses_the_policy(
@@ -541,29 +542,21 @@ def test_a_blank_is_refused_without_an_opt_in(make_book: Book, tmp_path: Path) -
     with pytest.raises(
         CalcInputError,
         match=r"policy 'A': blank value for field 'prem\[3\]' \(Inputs!B5\); give a value, or "
-        r"set \"blank\": \"stored\" or \"clear\" on map field 'prem'",
+        r"set \"blank\": \"stored\" on map field 'prem'",
     ):
         calc(_req(tmp_path, book, f"{HEADER}\nA,2,1,1, ,1,1\n"))
 
 
 def test_a_blank_table_cell_follows_the_opt_in(make_book: Book, tmp_path: Path) -> None:
     # The check set S1 leaves year 5 blank in its table row. With "blank": "stored" the
-    # cell keeps 100, so year 5's cash flow is 200, as Results!G2 says; with "clear" it
-    # is 0, a mismatch on Proj!C7; with no opt-in the blank is an error.
+    # cell keeps 100, so year 5's cash flow is 200, as Results!G2 says; with no opt-in
+    # the blank is an error.
     book = _check_book(make_book, "chkblank", blank_year_5=True)
     check = _check({"Proj!C3:C7": "C:G"})
     policies = f"{HEADER}\nA,2,1,2,3,4,5\n"
     res = calc(_req(tmp_path, book, policies, imap=_map(blank="stored"), check=check))
     report = json.loads(res.trust_report.read_text(encoding="utf-8"))
     assert report["check_against"] == {"input_sets": 1, "mismatches": []}
-    res = calc(_req(tmp_path, book, policies, imap=_map(blank="clear"), check=check))
-    report = json.loads(res.trust_report.read_text(encoding="utf-8"))
-    [mismatch] = report["check_against"]["mismatches"]
-    assert (mismatch["cell"], mismatch["stored"], mismatch["computed"]) == (
-        "Proj!C7",
-        STORED * RATE,
-        0,
-    )
     with pytest.raises(CalcInputError, match=r"input set 'S1': no value in Table!G2"):
         calc(_req(tmp_path, book, policies, check=check))
 
@@ -576,12 +569,12 @@ def test_a_blank_table_cell_follows_the_opt_in(make_book: Book, tmp_path: Path) 
     [
         ({"prem": {"range": "Inputs!B3:B7"}}, r"map field 'prem': range entry needs period_start"),
         (
-            {"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blanks": "clear"}},
+            {"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blanks": "stored"}},
             r"map field 'prem' has unknown key\(s\) \['blanks'\]",
         ),
         (
             {"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blank": "zero"}},
-            r"map field 'prem': 'blank' must be one of \['stored', 'clear'\]",
+            r"map field 'prem': 'blank' must be \"stored\", got 'zero'",
         ),
         (
             {"prem": {"range": "", "period_start": 1}},
@@ -622,12 +615,12 @@ def test_a_one_cell_field_over_a_range_says_how_to_map_a_vector(
 # -- review round 1 (R1, R2, N1-N4) ------------------------------------------------------
 
 
-@pytest.mark.parametrize("opt_in", [None, "stored", "clear"])
+@pytest.mark.parametrize("opt_in", [None, "stored"])
 def test_a_short_row_is_refused_by_name(
     make_book: Book, tmp_path: Path, opt_in: str | None
 ) -> None:
     # A row that stops after prem[3] would leave prem[4] and prem[5] blank without a
-    # word (with an opt-in, the stored or a cleared value), whatever the file meant.
+    # word (with the opt-in, the stored value), whatever the file meant.
     book = _book(make_book)
     imap = _map(blank=opt_in) if opt_in else MAP
     with pytest.raises(

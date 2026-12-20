@@ -3,7 +3,7 @@
 Excel's 1900 date system counts a 29 February 1900 that never was, so serials 1-60 sit a
 day off the calendar, and serial 0 is the "0 January 1900" Excel computes with. IronCalc
 does not follow either: DATEDIF and EDATE on serial 0 give #NUM! where Excel computes.
-So a policy that sets a value below 61 (a cleared blank reads as 0) into a cell a formula
+So a policy that sets a value below 61 into a cell a formula
 passes directly as a date argument is refused for the outputs that read it.
 
 Hand values: 45000 and 45100 are serials 100 days apart.
@@ -80,25 +80,10 @@ def test_a_date_before_march_1900_is_refused_for_the_date_reads(
             assert "input_date_unsupported@Inputs!B1" in row["reasons"]
             assert f"s={str(value)!r}" in row["reasons"]
             assert "before 1 March 1900" in row["reasons"]
+            # Two formulas read B1 as a date: the plural verb.
+            assert "Proj!D1, Proj!D3 read as a date" in row["reasons"]
         # A read that is not a date argument is not refused: value + 1 by hand.
         d2 = got[(pid, "Proj!D2")]
         assert (float(d2["value"]), d2["status"]) == (value + 1, "ok")
     ok = got[("OK", "Proj!D1")]
     assert (float(ok["value"]), ok["status"]) == (END - 61, "ok")
-
-
-def test_a_cleared_blank_in_a_date_vector_is_refused(make_book: Book, tmp_path: Path) -> None:
-    # A cleared cell reads as 0: EDATE(0, ...) is the case IronCalc gets wrong.
-    proj = {"D1": F("=YEAR(Inputs!B1)+YEAR(Inputs!B2)", 2023 + 2023)}
-    book = make_book("earlyvec", {"Inputs": {"B1": START, "B2": START}, "Proj": proj})
-    imap = {
-        "id_field": "id",
-        "fields": {"d": {"range": "Inputs!B1:B2", "period_start": 1, "blank": "clear"}},
-    }
-    res = _run(tmp_path, book, f"id,d[1],d[2]\nA,{START},\nB,{START},{START}\n", imap, ["Proj!D1"])
-    got = _results(res)
-    a = got[("A", "Proj!D1")]
-    assert a["status"] == "refused"
-    assert "input_date_unsupported@Inputs!B2" in a["reasons"]
-    b = got[("B", "Proj!D1")]
-    assert (float(b["value"]), b["status"]) == (2023 + 2023, "ok")

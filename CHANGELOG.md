@@ -20,8 +20,10 @@ schema is a versioned public contract.
   sheets, a missing or an extra period column, a cell holding a formula or in an
   array formula's range, a cell no formula reads (a range one row off), a cell
   another field sets, and a blank value. A field opts in to blanks with
-  `"blank": "stored"` (keep the workbook's value) or `"blank": "clear"`, recorded in
-  `run.json`, which also gains `vectors` and per-cell `inputs` entries. In
+  `"blank": "stored"` (keep the workbook's value), recorded in `run.json`, which
+  also gains `vectors` and per-cell `inputs` entries. Clearing a blank cell is not
+  supported yet, because the engine reads an empty date cell differently from
+  Excel, so `"blank": "clear"` is refused when the map is loaded. In
   `check.json`, a range output takes a left-to-right run of as many results
   columns (`"Proj!C3:C7": "C:G"`), and so does a range field in `inputs.table`.
   An input mapped inside a merged cell, other than at its top-left cell, is now
@@ -44,7 +46,7 @@ schema is a versioned public contract.
   ISO date, `TRUE`/`FALSE`, or text). A number cell no longer refuses other text; it
   keeps it as text, as Excel does.
 - **`marinade calc` refuses a date before 1 March 1900 set into a cell a date function
-  reads.** On serial 0 (a cleared blank included) the engine gives `#NUM!` for
+  reads.** On serial 0 the engine gives `#NUM!` for
   `DATEDIF` and `EDATE` where Excel computes, and serials 1 to 60 are a day off the
   calendar in Excel's 1900 date system; such a value came back with status `ok`. A
   policy that sets a number below 61 into a cell a formula passes directly as a date

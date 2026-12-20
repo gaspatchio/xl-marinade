@@ -709,8 +709,8 @@ def _policy_columns(file: PolicyFile, vectors: dict[str, _Vector]) -> None:
                 if not policy.values[column].strip():
                     problems.append(
                         f"policy {policy.id!r}: blank value for field {column!r} "
-                        f'({cell.a1()}); give a value, or set "blank": "stored" or '
-                        f'"clear" on map field {name!r}'
+                        f'({cell.a1()}); give a value, or set "blank": "stored" on map '
+                        f"field {name!r}"
                     )
         if problems:
             raise CalcInputError("; ".join(problems))
@@ -968,7 +968,7 @@ class _Session:
 
     def set_blank(self, name: str, cell: CellRef, what: str) -> None:
         """Apply a range field's ``"blank"`` opt-in to ``cell``: after :meth:`reset` it
-        already holds its stored value, so ``stored`` leaves it; ``clear`` clears it.
+        already holds its stored value, so ``stored`` leaves it.
 
         Raises:
             CalcInputError: when the field has no opt-in (the run checks this first).
@@ -976,8 +976,6 @@ class _Session:
         mode = self.blank.get(name)
         if mode is None:
             raise CalcInputError(f"{what} ({cell.a1()}): blank value")
-        if mode == "clear":
-            self.engine.clear(cell)
 
     def set_input(self, cell: CellRef, raw: str, what: str) -> None:
         try:
@@ -1342,8 +1340,6 @@ def _policy_loop(
             if not raw.strip():
                 # Only a range field with a "blank" opt-in gets here (_policy_columns).
                 s.set_blank(name, cell, what)
-                if s.blank.get(name) == "clear":
-                    written[cell] = (name, raw)
                 continue
             written[cell] = (name, raw)
             if options is None or _allowed(raw, s.converted(cell, raw), options):
@@ -1432,7 +1428,7 @@ def _early_dates(
     s: _Session, set_cells: dict[CellRef, tuple[str, str]]
 ) -> dict[CellRef, list[Reason]]:
     """Roots, on each formula cell that reads it as a date, for every input this policy
-    set (or cleared) to a number below serial 61. Excel's 1900 date system counts a
+    set to a number below serial 61. Excel's 1900 date system counts a
     29 February 1900, so serials 1-60 are a day off the calendar, and Excel computes
     with serial 0 where IronCalc gives ``#NUM!``: none of them is compared with Excel.
 
@@ -1448,11 +1444,11 @@ def _early_dates(
         if isinstance(number, str) or float(number) >= _FIRST_SUPPORTED_SERIAL:
             continue
         name, raw = written
-        hint = ', or use "blank": "stored" on the range field' if "[" in name else ""
+        verb = "reads" if len(readers) == 1 else "read"
         detail = (
             f"{name}={raw!r} sets {cell.a1()} to {float(number):g}, which "
-            f"{', '.join(r.a1() for r in readers[:3])} reads as a date: dates before "
-            f"1 March 1900 (serial 61) are not supported; enter a later date{hint}"
+            f"{', '.join(r.a1() for r in readers[:3])} {verb} as a date: dates before "
+            "1 March 1900 (serial 61) are not supported; enter a later date"
         )
         reason = Reason(ReasonKind.input_date_unsupported, cell, detail)
         for reader in readers:

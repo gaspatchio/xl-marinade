@@ -167,19 +167,18 @@ that names the field and the cell:
   the range; the error suggests one;
 - a blank value, as for a one-cell field, unless the field opts in.
 
-A policy whose term is shorter than the range leaves the later periods blank. Say what
-a blank means with `"blank"` on the field:
-
-- `"blank": "stored"`: the cell keeps the value the workbook stores;
-- `"blank": "clear"`: the cell is cleared for that input set.
+A policy whose term is shorter than the range leaves the later periods blank. A blank is
+refused unless the field opts in with `"blank": "stored"`: the cell then keeps the value
+the workbook stores for that input set.
 
 ```json
-"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blank": "clear"}
+"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blank": "stored"}
 ```
 
-There is no default, because the two give different numbers and neither is safe to
-assume. The opt-in applies to a blank cell of a `check.json` input table for that field
-too, and `run.json` records it under `vectors`. A name for a range field must not hold
+There is no default, because keeping the stored value is not always what a blank means.
+Clearing a blank cell is not supported yet: `"blank": "clear"` is refused when the map is
+loaded, because the engine reads an empty date cell differently from Excel. The opt-in
+applies to a blank cell of a `check.json` input table for that field too, and `run.json` records it under `vectors`. A name for a range field must not hold
 `[` or `]`, and a one-cell field may not have the name of one of its columns
 (`prem[2]`).
 
@@ -217,14 +216,13 @@ what is wrong, rather than a guess:
   never was, so its serials before March 1900 are a day off the calendar, and it has no
   dates before 1900. Give the serial number instead.
 
-A number below 61 (1 March 1900), a cleared blank included (it reads as 0), set into a
+A number below 61 (1 March 1900) set into a
 cell that a formula passes directly as a date argument (`YEAR(Inputs!B1)`,
 `DATEDIF(Inputs!B1,Inputs!B2,"d")`, `EDATE`, `EOMONTH`, `WEEKDAY`, `YEARFRAC`, `DAYS`,
 `NETWORKDAYS`, `WORKDAY` and the other date functions) refuses that input set for the
 outputs that formula feeds, with `input_date_unsupported` naming the cell and the value.
 Serials 1 to 60 are a day off the calendar in Excel's 1900 date system, and on serial 0
-the engine gives `#NUM!` where Excel computes. Enter a later date, or, for a range field,
-use `"blank": "stored"`. Only a reference to the cell itself, as the date argument, is
+the engine gives `#NUM!` where Excel computes. Enter a later date. Only a reference to the cell itself, as the date argument, is
 found: a date that reaches a date function through another formula (`YEAR(Calc!C1)` where
 `Calc!C1` is `=Inputs!B1`) is not checked.
 

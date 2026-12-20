@@ -146,9 +146,10 @@ class ArrayRange:
         ]
 
 
-BLANK_MODES: tuple[str, ...] = ("stored", "clear")
+BLANK_MODES: tuple[str, ...] = ("stored",)
 """What a vector field's ``"blank"`` opt-in may say a blank policy value does: keep the
-workbook's stored value in that cell, or clear the cell."""
+workbook's stored value in that cell. Clearing the cell is not offered: the engine reads an
+empty date cell differently from Excel."""
 
 
 @dataclass(slots=True, frozen=True)

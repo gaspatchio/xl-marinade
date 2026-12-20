@@ -111,8 +111,14 @@ def _vector_field(name: str, entry: dict[str, Any]) -> VectorField:
             f"columns add the period in brackets ({name}[1], ...)"
         )
     blank = entry.get("blank")
+    if blank == "clear":
+        raise CalcInputError(
+            f'{what}: "blank": "clear" is not supported; only "blank": "stored" is. Blank '
+            "cells cannot be cleared yet because the engine reads an empty date cell "
+            "differently from Excel"
+        )
     if blank is not None and blank not in BLANK_MODES:
-        raise CalcInputError(f"{what}: 'blank' must be one of {list(BLANK_MODES)}, got {blank!r}")
+        raise CalcInputError(f"{what}: 'blank' must be \"stored\", got {blank!r}")
     return VectorField(name, target, _period_start(entry, what), blank)
 
 

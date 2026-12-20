@@ -124,7 +124,7 @@ marinade calc [OPTIONS] WORKBOOK
 | Flag | Description | Default |
 |---|---|---|
 | `--policies FILE` | Policies CSV, one row per input set. Required. | |
-| `--map FILE` | `map.json`: field to cell or name, plus `id_field`. A vector input is a range field, `{"range": "Inputs!B3:B7", "period_start": 1}`, with one `policies.csv` column per period (`prem[1]`, ...); every cell is set, and a missing or extra period column, a 2-D range, a formula, unread or merged cell, or a blank value without `"blank": "stored"` or `"clear"` is an error. Required. | |
+| `--map FILE` | `map.json`: field to cell or name, plus `id_field`. A vector input is a range field, `{"range": "Inputs!B3:B7", "period_start": 1}`, with one `policies.csv` column per period (`prem[1]`, ...); every cell is set, and a missing or extra period column, a 2-D range, a formula, unread or merged cell, or a blank value without `"blank": "stored"` is an error (`"blank": "clear"` is refused: blank cells cannot be cleared yet). Required. | |
 | `--outputs TEXT` | Output cell, range or name (`'Sheet'!Name` for a sheet's own name); repeat for several. | |
 | `--variables FILE` | `vars.json`: named variables for `rows.csv`; `period_start` required on every range. | |
 | `--check-against FILE` | `check.json`: stored results for other input sets, to widen the trust run. A range output (or range field in the input table) takes a left-to-right run of as many columns, `"Proj!C3:C7": "C:G"`. | |
