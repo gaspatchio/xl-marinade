@@ -182,23 +182,26 @@ applies to a blank cell of a `check.json` input table for that field too, and `r
 `[` or `]`, and a one-cell field may not have the name of one of its columns
 (`prem[2]`).
 
-Values are converted the way Excel converts what is typed into the cell. Excel decides by
-the cell's number format, not by the value the cell holds, and so does calc (it reads
-each input cell's format from the workbook: the cell's own, or its row's or column's for
-a cell the sheet does not list):
+A policy value is converted by the input cell's number format, not by the value the cell
+holds (calc reads each input cell's format from the workbook: the cell's own, or its
+row's or column's for a cell the sheet does not list):
 
-- A cell formatted Text (`@`) takes the value as written, spaces included (`"  A "` is
-  four characters), even when it looks like a number or a date, less one leading
-  apostrophe: Excel's entry prefix, so `'123` sets the text `123`.
-- Any other cell reads the value as Excel reads typing into a General cell, whatever it
-  held before: a plain decimal (`40`, `-1.5`, `.5`, `4e1`, `0042`) is a number, an ISO
-  date (`2024-06-30`) becomes its Excel serial (45473), `TRUE` or `FALSE` in any case is
-  a boolean, and any other text stays text (`abc`, `1_000`, `inf`). Spaces around a
-  number, date or boolean are ignored, as Excel ignores them; other white space, such
+- A cell formatted Text (`@`) keeps the value as text, as written, spaces included
+  (`"  A "` is four characters), even when it looks like a number or a date, less one
+  leading apostrophe (`'123` sets the text `123`).
+- Any other cell, whatever it held before, reads a plain number (`40`, `-1.5`, `.5`,
+  `4e1`, `0042`) as that number, an ISO date (`2024-06-30`) as its Excel serial (45473),
+  and `TRUE` or `FALSE` in any case as a boolean; anything else is text (`abc`, `1_000`,
+  `inf`). Spaces around a number, date or boolean are ignored; other white space, such
   as the non-breaking space pasted text often carries, is refused by name.
 
-So `200` typed over a placeholder such as `-` is the number 200, which `SUM` and `COUNT`
-count, and `5` typed into a cell holding `TRUE` is the number 5. Keeping a number as text
+A policy value is the cell's *value*, not what someone would type into it. Excel's
+typing rules for other formats are not applied: a cell formatted as a percentage takes
+`0.05` for 5% (write `0.05`, not `5`, which sets 500%). Numbers keep Python float
+precision, with no 15-digit truncation (see below).
+
+So `200` set over a placeholder such as `-` is the number 200, which `SUM` and `COUNT`
+count, and `5` set into a cell holding `TRUE` is the number 5. Keeping a number as text
 because the cell held text would drop it from every total without a word.
 
 On a cell not formatted Text, these are errors that name the policy, the field and
@@ -236,7 +239,7 @@ such as `123-45-6789`, `1234-5678` or `100-200` written into a display cell are 
 written. `--check-against` table values are set with the type they are stored with: a
 table cell holding `TRUE` sets a boolean.
 
-A number keeps every digit it is written with. Excel keeps 15 significant digits of a
+A number keeps every digit a Python float holds. Excel keeps 15 significant digits of a
 number typed into a cell and turns the rest to zeros (`1234567890123456789` becomes
 `1234567890123450000`), so a policy value with more than 15 significant digits (a long
 policy number used as a lookup key, or a value written by a script with 17 digits) can

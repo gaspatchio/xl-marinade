@@ -37,17 +37,19 @@ schema is a versioned public contract.
   It would leave every later column blank, even where a blank is allowed.
 
 ### Fixed
-- **`marinade calc` sets a policy value the way Excel reads typing: by the cell's
-  number format.** It decided by the value the cell held, so `200` typed over a
-  placeholder `-` stayed text and dropped out of `SUM` and `COUNT` with status `ok`,
-  and `200` typed into an empty cell formatted Text became a number. Calc now reads
-  each input cell's number format from the workbook: a cell formatted Text takes the
-  value as written, and any other cell reads it as a General cell does (a number, an
-  ISO date, `TRUE`/`FALSE`, or text). A number cell no longer refuses other text; it
-  keeps it as text, as Excel does.
+- **`marinade calc` converts a policy value by the cell's number format.** It
+  decided by the value the cell held, so `200` set over a placeholder `-` stayed
+  text and dropped out of `SUM` and `COUNT` with status `ok`, and `200` set into an
+  empty cell formatted Text became a number. Calc now reads each input cell's
+  number format from the workbook: a cell formatted Text keeps the value as text,
+  and any other cell reads a plain number, an ISO date or `TRUE`/`FALSE` as that
+  value, and anything else as text. A number cell no longer refuses other text; it
+  keeps it as text. Inputs are the cell's *value*, not typing: a cell formatted as a
+  percentage takes `0.05` for 5% (write `0.05`, not `5`), and numbers keep Python
+  float precision (no 15-digit truncation).
 - **`marinade calc` refuses a date before 1 March 1900 set into a cell a date function
-  reads.** On serial 0 the engine gives `#NUM!` for
-  `DATEDIF` and `EDATE` where Excel computes, and serials 1 to 60 are a day off the
+  reads.** On serial 0 the engine gives `#NUM!` for `DATEDIF` and `EDATE` where
+  Excel computes, and serials 1 to 60 are a day off the
   calendar in Excel's 1900 date system; such a value came back with status `ok`. A
   policy that sets a number below 61 into a cell a formula passes directly as a date
   argument is now refused, for the outputs that formula feeds, with

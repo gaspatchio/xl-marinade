@@ -1,8 +1,8 @@
 """Which input cells are formatted as Text, read from the xlsx (the IR has no formats).
 
-Excel reads what is typed into a cell by the cell's number format, not by the value it
-holds: a cell formatted Text (``@``) keeps ``200`` as the text ``200``, and any other cell
-reads it as a number, whatever it held before (a placeholder ``-`` included). A cell's
+A policy value is converted by its cell's number format, not by the value the cell holds:
+a cell formatted Text (``@``) keeps ``200`` as the text ``200``, and any other cell reads
+it as a number, whatever it held before (a placeholder ``-`` included). A cell's
 format is its own style (the ``s`` attribute), or, for a cell the sheet does not list,
 its row's style (when the row carries one) or its column's.
 """

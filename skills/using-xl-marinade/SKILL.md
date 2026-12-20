@@ -222,11 +222,13 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   constant) is an error. Every cell of an array formula's range (legacy or
   dynamic/spill) is a formula cell: compared in the trust run, carrying the
   formula's status, and an error as a map or selector target.
-- **Input values follow Excel's entry rules, by the cell's number format.** A
-  cell formatted Text keeps the value as written; any other cell reads it as a
-  General cell does: a plain decimal is a number, an ISO date its serial,
-  `TRUE`/`FALSE` a boolean, other text stays text (`200` over a `-`
-  placeholder is a number). A number below 61 set into a cell a date function
+- **Input values are converted by the cell's number format.** A cell
+  formatted Text keeps the value as text; any other cell reads a plain number,
+  an ISO date or `TRUE`/`FALSE` as that value, and anything else as text
+  (`200` over a `-` placeholder is a number). Inputs are the cell's *value*,
+  not typing: a cell formatted as a percentage takes `0.05` for 5% (write
+  `0.05`, not `5`), and numbers keep Python float precision (no 15-digit
+  truncation). A number below 61 set into a cell a date function
   reads directly is refused for that policy (`input_date_unsupported`).
   Locale-dependent spellings (`5%`,
   `1,000`, `$100`, `30/06/2024`, `30-Jun-2024`, times), a leading apostrophe,

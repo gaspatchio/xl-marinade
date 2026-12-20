@@ -220,17 +220,21 @@ class CalcResult:
 
 
 def coerce_input(raw: str, text_format: bool) -> float | str | bool:
-    """Convert a policy value as Excel converts what is typed into the target cell.
+    """Convert a policy value into the value set into its cell.
 
     The cell's number format decides, not the value it holds:
 
-    - a cell formatted Text (``@``) takes the text as written, less one leading
-      apostrophe (Excel's entry prefix);
-    - any other cell reads it as typing into a General cell: an ISO ``YYYY-MM-DD`` date
-      as its Excel 1900 serial, ``TRUE``/``FALSE`` (any case) as a boolean, a plain
-      ASCII decimal (optional sign, digits, optional fraction and exponent) as a
-      number, and any other text as text. So ``200`` typed over a placeholder ``-``
-      is the number 200, and ``5`` typed into a boolean cell is the number 5.
+    - a cell formatted Text (``@``) keeps the value as text, as written, less one
+      leading apostrophe;
+    - any other cell reads an ISO ``YYYY-MM-DD`` date as its Excel 1900 serial,
+      ``TRUE``/``FALSE`` (any case) as a boolean, a plain ASCII decimal (optional
+      sign, digits, optional fraction and exponent) as that number, and anything else
+      as text. So ``200`` set over a placeholder ``-`` is the number 200, and ``5``
+      set into a boolean cell is the number 5.
+
+    The result is the cell's value, not what someone would type: Excel's typing rules
+    for other formats are not applied (a percentage cell takes ``0.05`` for 5%), and a
+    number keeps Python float precision (no 15-digit truncation).
 
     Raises:
         CalcInputError: on a cell not formatted Text, for a spelling whose meaning
@@ -404,7 +408,7 @@ def _allowed(raw: str, value: float | str | bool | None, allowed: ListItems) -> 
     cell, None when it does not convert).
 
     A literal item is the list's text: it matches the entry as text ignoring case, or,
-    when the entry is a number (an ISO date typed into a date cell is its serial), an
+    when the entry is a number (an ISO date set into a date cell is its serial), an
     item that reads as that number. An item read from a cell keeps the cell's type: a
     number matches number items only, text or a boolean non-number items ignoring case.
     """
