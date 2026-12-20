@@ -346,7 +346,15 @@ Details worth knowing:
 - A probe that cannot be placed (cap hit, or inside `LET`/`LAMBDA`/an array context)
   never yields `ok`: a branch or lookup probe gives `unverified_path`, a rounding or
   comparison probe `uncertain`, and a dynamic-reference or number-to-text probe
-  `refused`.
+  `refused`. The exception is a cell calc proves is the same for every policy: every
+  formula upstream of it uses only plain cell, range, whole-column or whole-row
+  references and pure functions (no names, `OFFSET`, `INDIRECT`, `CELL`, `TODAY`,
+  `RAND`, `LET`, `LAMBDA`, `SUMIF`, `LOOKUP` or dynamic arrays), no range it reads
+  holds a mapped input or the selector, and none meets cells a dynamic array may spill
+  into. Its branches and comparisons always go the way they went in Excel, and the
+  trust run compares its value with the value Excel stored, so an array formula over
+  constants such as `{=SUM(IF(LEFT(B1:D1,4)="2023",B2:D2))}` is `ok` when the engine
+  reproduces it.
 - `OFFSET` and `INDIRECT` are followed to where they point for each input set; if that
   cannot be read, the outputs behind it are refused (`dynamic reference not checked`).
   So is a range whose end is a call, such as `SUM(C5:OFFSET(C5,Term-1,0))` or
@@ -520,7 +528,8 @@ a relative reference, the join is refused as
 branch skips it.
 
 A conversion calc cannot check at all is refused for every policy as `number-to-text
-not checked`, whatever the policy: a `TEXT` format that is not literal text, or that
+not checked`, whatever the policy, unless calc proves its cell the same for every
+policy (see above; then the trust run's comparison with Excel's value is the check): a `TEXT` format that is not literal text, or that
 calc cannot read (`General`, `@`, scientific, fractions, conditions, first two sections
 that round differently); a range given to a text function such as `LEN`; or a
 conversion inside an array formula, `LET`/`LAMBDA`, or beyond `--probe-cap`.

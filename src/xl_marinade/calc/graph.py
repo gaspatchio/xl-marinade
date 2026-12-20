@@ -699,6 +699,13 @@ class WorkbookGraph:
                     break
         return frozenset(out)
 
+    def formula_cells_in(self, rect: _Rect) -> list[CellRef]:
+        """The formula cells in ``rect``, sorted: cells holding a formula and the other
+        cells of array formulas' ranges."""
+        return [
+            c for c in self._cells_in_rect(rect) if c in self._formula or c in self._member_anchor
+        ]
+
     def names(self) -> list[NameDef]:
         """Every definition of every defined name, workbook and sheet scope."""
         return [found for defs in self._names.values() for found in defs]

@@ -7,6 +7,16 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Fixed
+- **`marinade calc` no longer refuses an array formula over constants.** calc cannot
+  place a probe inside an array formula, and refused such a cell for every policy
+  (`branch not checked`, `comparison not checked`, `number-to-text not checked`), and
+  everything downstream of it, even when it read only constants. When calc proves the
+  cell is the same for every policy (only plain references and pure functions upstream,
+  no input in any range it reads, no spill reaching it), its branches go as they did in
+  Excel and the trust run compares its value, so the unplaced probe now counts for
+  nothing. Any other such cell is refused as before.
+
 ## [0.8.4] - 2026-12-20
 
 Two fixes. The experimental `marinade calc` now reads date text such as
