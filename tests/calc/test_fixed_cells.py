@@ -277,7 +277,8 @@ def test_a_name_spelled_like_a_cell_off_the_grid(
 
 
 def test_date_text_from_a_name_spelled_like_a_cell(make_book: Book, tmp_path: Path) -> None:
-    """XFE1 is the input y: "5 December 2023" gives DAY 5, + x 9 = 14."""
+    """XFE1 is the input y: "5 December 2023" gives DAY 5, + x 9 = 14. C1 is formatted
+    Text, so the policy value stays text (a General cell refuses that spelling)."""
     book = make_book(
         "offgrid2",
         {
@@ -286,6 +287,7 @@ def test_date_text_from_a_name_spelled_like_a_cell(make_book: Book, tmp_path: Pa
             "Calc": {"H5": F("=DAY(Labels!$C$4)+Inputs!B1", 5)},
         },
         names={"XFE1": "Inputs!$C$1"},
+        number_formats={"Inputs!C1": "@"},
     )
     row = _run(
         tmp_path,
