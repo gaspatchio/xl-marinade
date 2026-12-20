@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import NamedTuple
 
 from xl_marinade.core.ref_converter import quote_sheet_name
@@ -143,12 +144,40 @@ class ArrayRange:
         ]
 
 
+BLANK_MODES: tuple[str, ...] = ("stored", "clear")
+"""What a vector field's ``"blank"`` opt-in may say a blank policy value does: keep the
+workbook's stored value in that cell, or clear the cell."""
+
+
+@dataclass(slots=True, frozen=True)
+class VectorField:
+    """A ``map.json`` field over a range: one value per cell, one policy column per period.
+
+    ``target`` is the raw range (or name over one); its first cell is period
+    ``period_start``. ``blank`` is the opt-in for blank policy values (one of
+    :data:`BLANK_MODES`), None when a blank is refused.
+    """
+
+    name: str
+    target: str
+    period_start: int
+    blank: str | None = None
+
+    def column(self, period: int) -> str:
+        """The ``policies.csv`` column for ``period``: ``prem[3]``."""
+        return f"{self.name}[{period}]"
+
+
 @dataclass(slots=True, frozen=True)
 class InputMap:
-    """Maps policy-file field names to raw workbook targets (``Sheet!A1`` or a name)."""
+    """Maps policy-file field names to raw workbook targets (``Sheet!A1`` or a name).
+
+    ``fields`` are the one-cell fields; ``vectors`` the fields over a range.
+    """
 
     fields: dict[str, str]
     id_field: str | None
+    vectors: dict[str, VectorField] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -157,6 +186,17 @@ class Policy:
 
     id: str
     values: dict[str, str]
+
+
+@dataclass(slots=True, frozen=True)
+class PolicyFile:
+    """``policies.csv`` as loaded: the rows, and per vector field the periods its header
+    has a column for (sorted). A vector's values are keyed by column (``prem[3]``) and
+    may be blank here; the run checks both once it knows each range's length."""
+
+    path: Path
+    policies: list[Policy]
+    periods: dict[str, list[int]]
 
 
 @dataclass(slots=True, frozen=True)

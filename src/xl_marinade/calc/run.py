@@ -23,7 +23,7 @@ from typing import Any, NoReturn
 from xl_marinade.calc.config import (
     load_check_against,
     load_input_map,
-    load_policies,
+    load_policy_file,
     load_variables,
     parse_outputs,
 )
@@ -38,18 +38,22 @@ from xl_marinade.calc.engine import (
 from xl_marinade.calc.fixed import FixedCells
 from xl_marinade.calc.formula_ast import ERROR_CODES
 from xl_marinade.calc.graph import ListItems, StoredValue, WorkbookGraph, open_graph
+from xl_marinade.calc.merges import merged_ranges
 from xl_marinade.calc.models import (
     ArrayRange,
     CellRef,
     CheckAgainst,
     InputMap,
     Policy,
+    PolicyFile,
     Reason,
     ReasonKind,
     Status,
     VariableSpec,
+    VectorField,
     WorkbookSettings,
     _col_to_number,
+    _number_to_col,
 )
 from xl_marinade.calc.output import (
     CALC_OUTPUTS,
@@ -85,7 +89,13 @@ from xl_marinade.calc.probes import (
     read_probes,
 )
 from xl_marinade.calc.reads import HiddenReads, field_read, hidden_reads
-from xl_marinade.calc.rows import VariableCells, expand_variables, rows_for, variables_record
+from xl_marinade.calc.rows import (
+    VariableCells,
+    expand_variables,
+    line_cells,
+    rows_for,
+    variables_record,
+)
 from xl_marinade.calc.settings import read_settings, refusal_reasons
 from xl_marinade.calc.status import (
     MAX_REASONS_PER_KIND,
@@ -162,6 +172,7 @@ _ERROR_VALUES = frozenset(
     }
 )
 _COLUMN = re.compile(r"^[A-Za-z]{1,3}$")
+_COLUMN_RUN = re.compile(r"^([A-Za-z]{1,3}):([A-Za-z]{1,3})$")
 _EXCEL_EPOCH = date(1899, 12, 30)
 _TRUE, _FALSE = "TRUE", "FALSE"
 _NAME_ERROR = "#NAME?"
@@ -417,32 +428,99 @@ def _allowed(raw: str, value: float | str | bool | None, allowed: ListItems) -> 
 # -- resolving targets ---------------------------------------------------------
 
 
-def _single(graph: WorkbookGraph, target: str, what: str) -> CellRef:
+_RANGE_FIELD_HINT = (
+    'to set one value per cell, write the field as {"range": ..., "period_start": N} '
+    "with a policies.csv column per period"
+)
+
+
+def _single(graph: WorkbookGraph, target: str, what: str, hint: str) -> CellRef:
     cells = graph.resolve_target(target)
     if len(cells) > 1:
         # Reading only the first cell would leave the others at their stored values:
         # a vector input set in one cell gives a wrong number the trust run cannot see.
         raise CalcInputError(
-            f"{what} {target!r} covers {len(cells)} cells; it must be a single cell. "
-            "Give each cell its own entry"
+            f"{what} {target!r} covers {len(cells)} cells; it must be a single cell. {hint}"
         )
     if len(cells) != 1:
         raise CalcInputError(f"{what} {target!r} must be a single cell")
     return cells[0]
 
 
-def _input_cell(graph: WorkbookGraph, target: str, what: str) -> CellRef:
-    cell = _single(graph, target, what)
+def _constant_cell(graph: WorkbookGraph, cell: CellRef, what: str) -> CellRef:
+    """``cell`` when a policy value can be set into it, as Excel's entry would.
+
+    Raises:
+        CalcInputError: naming ``what`` and the cell when it holds a formula, lies in an
+            array formula's range, or lies inside a merged cell other than at its
+            top-left cell.
+    """
     if graph.formula(cell) is not None:
-        raise CalcInputError(f"{what} {target!r} maps onto formula cell {cell.a1()}")
+        raise CalcInputError(f"{what} maps onto formula cell {cell.a1()}")
     anchor = graph.array_anchor(cell)
     if anchor is not None:
         # Excel computes every cell of an array formula's range; none takes a constant.
         raise CalcInputError(
-            f"{what} {target!r} maps onto formula cell {cell.a1()} "
-            f"(in the array formula at {anchor.a1()})"
+            f"{what} maps onto formula cell {cell.a1()} (in the array formula at {anchor.a1()})"
+        )
+    merge = graph.merge_of(cell)
+    if merge is not None:
+        top_left, bottom_right = merge
+        span = f"{top_left.a1()}:{bottom_right.a1().rpartition('!')[2]}"
+        # Excel holds a merge's value in its top-left cell only; the engine would hold
+        # a value here that formulas reading the merge's range then see.
+        raise CalcInputError(
+            f"{what} maps onto {cell.a1()}, inside the merged cell {span}; Excel keeps a "
+            f"merged cell's value only in its top-left cell {top_left.a1()}"
         )
     return cell
+
+
+def _input_cell(graph: WorkbookGraph, target: str, what: str, hint: str = "") -> CellRef:
+    cell = _single(graph, target, what, hint or "Give each cell its own entry")
+    return _constant_cell(graph, cell, f"{what} {target!r}")
+
+
+@dataclass(slots=True, frozen=True)
+class _Vector:
+    """A ``map.json`` range field resolved: its cells in period order."""
+
+    field: VectorField
+    cells: list[CellRef]
+
+    def columns(self) -> list[str]:
+        """The ``policies.csv`` column of each cell, in period order."""
+        return [self.field.column(self.field.period_start + i) for i in range(len(self.cells))]
+
+    def periods(self) -> list[int]:
+        return [self.field.period_start + i for i in range(len(self.cells))]
+
+
+def _vector_inputs(graph: WorkbookGraph, vf: VectorField) -> tuple[_Vector, dict[str, CellRef]]:
+    """A range field expanded into one-cell inputs, ``prem[1]`` -> its first cell.
+
+    Raises:
+        CalcInputError: naming the field (and each cell) for a target that does not
+            resolve, a 2-D range or one over several sheets, and every cell that cannot
+            take a value (:func:`_constant_cell`).
+    """
+    what = f"map field {vf.name!r}"
+    cells = line_cells(graph.resolve_target(vf.target), vf.target, what)
+    if not cells:
+        raise CalcInputError(f"{what}: range {vf.target!r} holds no cells")
+    vector = _Vector(vf, cells)
+    inputs: dict[str, CellRef] = {}
+    problems: list[str] = []
+    for column, period, cell in zip(vector.columns(), vector.periods(), cells, strict=True):
+        try:
+            inputs[column] = _constant_cell(
+                graph, cell, f"map field {column!r} (period {period} of {vf.target!r})"
+            )
+        except CalcInputError as exc:
+            problems.append(str(exc))
+    if problems:
+        raise CalcInputError("; ".join(problems))
+    return vector, inputs
 
 
 def _sheet(graph: WorkbookGraph, name: str, what: str) -> str:
@@ -457,6 +535,42 @@ def _column(letters: str, what: str) -> int:
     if not _COLUMN.match(letters):
         raise CalcInputError(f"{what} {letters!r} is not a column letter")
     return _col_to_number(letters)
+
+
+def _columns(letters: str, cells: list[CellRef], what: str) -> list[int]:
+    """The results-sheet column of each of ``cells`` (in period order): one letter for
+    one cell, or a left-to-right run such as ``C:G`` of exactly as many columns.
+
+    Raises:
+        CalcInputError: naming ``what`` and the cells when the run's length or
+            direction does not match them.
+    """
+    span = cells[0].a1() if len(cells) == 1 else f"{cells[0].a1()} to {cells[-1].a1()}"
+    run = _COLUMN_RUN.match(letters)
+    if run is None:
+        col = _column(letters, f"{what}: results column")
+        if len(cells) == 1:
+            return [col]
+        first = _number_to_col(col)
+        raise CalcInputError(
+            f"{what} covers {len(cells)} cells ({span}) but results column {letters!r} is "
+            f"one column: give a run of {len(cells)} columns, such as "
+            f"'{first}:{_number_to_col(col + len(cells) - 1)}'"
+        )
+    lo, hi = _col_to_number(run.group(1)), _col_to_number(run.group(2))
+    if hi < lo:
+        # Cell i is compared with the i-th column from the left; a run written right to
+        # left would pair each cell with another period's column.
+        raise CalcInputError(
+            f"{what}: results columns {letters!r} run right to left; write them left to "
+            f"right ('{run.group(2)}:{run.group(1)}'), in the order of the cells ({span})"
+        )
+    if hi - lo + 1 != len(cells):
+        raise CalcInputError(
+            f"{what} covers {len(cells)} cell(s) ({span}) but results columns {letters!r} "
+            f"are {hi - lo + 1}: give a run of {len(cells)} columns"
+        )
+    return list(range(lo, hi + 1))
 
 
 def _output_cells(
@@ -488,9 +602,11 @@ def _resolve_targets(
     graph: WorkbookGraph,
     specs: list[VariableSpec],
     outputs: list[str],
-    fields: dict[str, str],
-) -> tuple[list[VariableCells], list[CellRef], dict[str, CellRef]]:
-    """Variables, output cells and mapped inputs, resolved together.
+    input_map: InputMap,
+) -> tuple[list[VariableCells], list[CellRef], dict[str, CellRef], dict[str, _Vector]]:
+    """Variables, output cells and mapped inputs, resolved together. A range field
+    becomes one input per cell (``prem[1]``, ``prem[2]``, ...), so every check a
+    one-cell field gets applies to each of its cells.
 
     Raises:
         CalcInputError: naming every bad target at once.
@@ -499,6 +615,7 @@ def _resolve_targets(
     variables: list[VariableCells] = []
     cells: list[CellRef] = []
     inputs: dict[str, CellRef] = {}
+    vectors: dict[str, _Vector] = {}
     try:
         variables = expand_variables(specs, graph)
     except CalcInputError as exc:
@@ -509,15 +626,67 @@ def _resolve_targets(
         # With no --outputs, "nothing to calculate" only echoes the variables' errors.
         if outputs or not problems:
             problems.append(str(exc))
-    for name, target in fields.items():
+    for name, target in input_map.fields.items():
         try:
-            inputs[name] = _input_cell(graph, target, f"map field {name!r}")
+            inputs[name] = _input_cell(graph, target, f"map field {name!r}", _RANGE_FIELD_HINT)
         except CalcInputError as exc:
             problems.append(str(exc))
+    for name, vf in input_map.vectors.items():
+        try:
+            vectors[name], expanded = _vector_inputs(graph, vf)
+        except CalcInputError as exc:
+            problems.append(str(exc))
+            continue
+        inputs.update(expanded)
     problems.extend(_shared_cells(inputs, "map fields"))
     if problems:
         raise CalcInputError("; ".join(problems))
-    return variables, cells, inputs
+    return variables, cells, inputs, vectors
+
+
+def _policy_columns(file: PolicyFile, vectors: dict[str, _Vector]) -> None:
+    """Check each range field's ``policies.csv`` columns against its resolved cells.
+
+    Raises:
+        CalcInputError: naming the field, column and cell for a period column that is
+            missing, one past the range (refused, not ignored: its value would set
+            nothing), and a blank value in a field with no ``"blank"`` opt-in.
+    """
+    problems: list[str] = []
+    for name, vector in vectors.items():
+        vf = vector.field
+        have = set(file.periods.get(name, []))
+        cell_of = dict(zip(vector.periods(), vector.cells, strict=True))
+        missing = [f"{vf.column(p)} ({cell_of[p].a1()})" for p in vector.periods() if p not in have]
+        if missing:
+            problems.append(
+                f"{file.path} is missing mapped field(s) of range field {name!r}: "
+                f"{', '.join(missing)}"
+            )
+        first, last = vector.periods()[0], vector.periods()[-1]
+        extra = [vf.column(p) for p in sorted(have) if p not in cell_of]
+        if extra:
+            problems.append(
+                f"{file.path} has column(s) {', '.join(extra)} outside range field "
+                f"{name!r}: {vf.target!r} covers periods {first} to {last} "
+                f"({vector.cells[0].a1()} to {vector.cells[-1].a1()}); remove them or "
+                "widen the range"
+            )
+    if problems:
+        raise CalcInputError("; ".join(problems))
+    for policy in file.policies:
+        for name, vector in vectors.items():
+            if vector.field.blank is not None:
+                continue
+            for column, cell in zip(vector.columns(), vector.cells, strict=True):
+                if not policy.values[column].strip():
+                    problems.append(
+                        f"policy {policy.id!r}: blank value for field {column!r} "
+                        f'({cell.a1()}); give a value, or set "blank": "stored" or '
+                        f'"clear" on map field {name!r}'
+                    )
+        if problems:
+            raise CalcInputError("; ".join(problems))
 
 
 def _shared_cells(entries: dict[str, CellRef], what: str) -> list[str]:
@@ -531,6 +700,28 @@ def _shared_cells(entries: dict[str, CellRef], what: str) -> list[str]:
         for cell, names in sorted(by_cell.items())
         if len(names) > 1
     ]
+
+
+def _vector_record(
+    vectors: dict[str, _Vector], use: dict[str, dict[str, object]]
+) -> dict[str, dict[str, object]]:
+    """``run.json``'s ``vectors``: per range field its range, periods, cells and
+    ``blank`` opt-in. Each cell's entry in ``use`` (``prem[3]``) gains the field and the
+    period it sets, so ``inputs`` stays one entry per cell set."""
+    record: dict[str, dict[str, object]] = {}
+    for name, vector in vectors.items():
+        vf = vector.field
+        for column, period in zip(vector.columns(), vector.periods(), strict=True):
+            use[column]["vector"] = name
+            use[column]["period"] = period
+        record[name] = {
+            "range": vf.target,
+            "period_start": vf.period_start,
+            "periods": len(vector.cells),
+            "cells": [c.a1() for c in vector.cells],
+            "blank": vf.blank,
+        }
+    return record
 
 
 def _input_use(
@@ -639,6 +830,7 @@ def _run_record(
     plan: ProbePlan | None,
     variables: dict[str, dict[str, object]],
     inputs: dict[str, dict[str, object]] | None = None,
+    vectors: dict[str, dict[str, object]] | None = None,
 ) -> dict[str, Any]:
     from xl_marinade import __version__
 
@@ -652,6 +844,7 @@ def _run_record(
         "probes_unplaced": _unplaced_count(plan),
         "variables": variables,
         "inputs": inputs or {},
+        "vectors": vectors or {},
     }
 
 
@@ -676,6 +869,10 @@ class _Session:
     """Roots for landed cells the plan did not probe."""
     static_up: frozenset[CellRef] = frozenset()
     """The outputs' upstream in the static graph."""
+    vectors: dict[str, _Vector] = field(default_factory=dict)
+    """The range fields, by name; their cells are in ``inputs`` as ``prem[1]``, ..."""
+    blank: dict[str, str] = field(default_factory=dict)
+    """Per input (``prem[3]``) of a range field with a ``"blank"`` opt-in, the opt-in."""
 
     def reset(self) -> None:
         """Put every mapped input (and the selector) back to its stored value."""
@@ -693,6 +890,19 @@ class _Session:
             return coerce_input(raw, self.graph.stored(cell))
         except CalcInputError:
             return None
+
+    def set_blank(self, name: str, cell: CellRef, what: str) -> None:
+        """Apply a range field's ``"blank"`` opt-in to ``cell``: after :meth:`reset` it
+        already holds its stored value, so ``stored`` leaves it; ``clear`` clears it.
+
+        Raises:
+            CalcInputError: when the field has no opt-in (the run checks this first).
+        """
+        mode = self.blank.get(name)
+        if mode is None:
+            raise CalcInputError(f"{what} ({cell.a1()}): blank value")
+        if mode == "clear":
+            self.engine.clear(cell)
 
     def set_input(self, cell: CellRef, raw: str, what: str) -> None:
         try:
@@ -777,16 +987,10 @@ def _check_against(
     results = _id_rows(
         graph, results_sheet, _column(check.id_column, "results.id_column"), check.first_row
     )
-    resolved = {target: _single(graph, target, "check output") for target in check.outputs}
-    shared = _shared_cells(resolved, "check outputs")
-    if shared:
-        raise CalcInputError("; ".join(shared))
-    outputs = {
-        resolved[target]: _column(col, f"results column for {target}")
-        for target, col in check.outputs.items()
-    }
+    outputs = _check_outputs(graph, check.outputs)
     table_rows: dict[str, int] = {}
     table_cols: dict[CellRef, int] = {}
+    table_names: dict[CellRef, str] = {}
     table_sheet = ""
     if check.table is not None:
         t = check.table
@@ -795,9 +999,18 @@ def _check_against(
             graph, table_sheet, _column(t.id_column, "table.id_column"), t.first_row
         )
         for name, letters in t.fields.items():
+            vector = s.vectors.get(name)
+            if vector is not None:
+                cols = _columns(letters, vector.cells, f"check table field {name!r}")
+                for column, cell, col in zip(vector.columns(), vector.cells, cols, strict=True):
+                    table_cols[cell] = col
+                    table_names[cell] = column
+                continue
             if name not in s.inputs:
                 raise CalcInputError(f"check table field {name!r} is not in the input map")
-            table_cols[s.inputs[name]] = _column(letters, f"table column for {name}")
+            cell = s.inputs[name]
+            table_cols[cell] = _columns(letters, [cell], f"check table field {name!r}")[0]
+            table_names[cell] = name
     selector = _input_cell(graph, check.selector, "selector") if check.selector else None
 
     # A set vouches only for the paths that fed the outputs it was compared on: through
@@ -816,6 +1029,10 @@ def _check_against(
             for cell, col in table_cols.items():
                 src = CellRef(table_sheet, trow, col)
                 if not graph.has_stored(src):
+                    if table_names[cell] in s.blank:
+                        # A range field's opt-in covers its table cells too.
+                        s.set_blank(table_names[cell], cell, f"input set {pid!r}")
+                        continue
                     raise CalcInputError(f"input set {pid!r}: no value in {src.a1()}")
                 # The table's value as stored (a TRUE stays a boolean): it is what
                 # was in the cell when Excel computed that input set's results.
@@ -857,6 +1074,38 @@ def _check_against(
             # through the cells its dynamic references landed on too.
             evidence.add(reading, only=_fed(graph, outputs, compared, reading.dynamic_refs))
     return scoped, {"input_sets": len(results), "mismatches": mismatches}
+
+
+def _check_outputs(graph: WorkbookGraph, targets: dict[str, str]) -> dict[CellRef, int]:
+    """``check.json``'s ``results.outputs``, cell by cell: a one-cell output with its
+    column, a range output with a run of as many columns (``"Proj!C3:C7": "C:G"``).
+
+    Raises:
+        CalcInputError: naming every output that does not resolve, is 2-D or spans
+            sheets, whose columns do not match its cells, or that shares a cell with
+            another.
+    """
+    problems: list[str] = []
+    labelled: dict[str, CellRef] = {}
+    outputs: dict[CellRef, int] = {}
+    for target, letters in targets.items():
+        what = f"check output {target!r}"
+        try:
+            cells = line_cells(graph.resolve_target(target), target, what)
+            if not cells:
+                raise CalcInputError(f"{what} must be a single cell")
+            cols = _columns(letters, cells, what)
+        except CalcInputError as exc:
+            problems.append(str(exc))
+            continue
+        for cell, col in zip(cells, cols, strict=True):
+            label = target if len(cells) == 1 else f"{target} ({cell.a1()})"
+            labelled[label] = cell
+            outputs[cell] = col
+    problems.extend(_shared_cells(labelled, "check outputs"))
+    if problems:
+        raise CalcInputError("; ".join(problems))
+    return outputs
 
 
 def _mismatch_roots(
@@ -984,6 +1233,10 @@ def _policy_loop(
             raw = policy.values[name]
             options = allowed[name]
             what = f"policy {policy.id!r} field {name!r}"
+            if not raw.strip():
+                # Only a range field with a "blank" opt-in gets here (_policy_columns).
+                s.set_blank(name, cell, what)
+                continue
             if options is None or _allowed(raw, s.converted(cell, raw), options):
                 s.set_input(cell, raw, what)
                 continue
@@ -1105,7 +1358,7 @@ def calc(req: CalcRequest) -> CalcResult:
         _refuse(req, settings, refused, sha)
 
     input_map = load_input_map(req.input_map)
-    policies = load_policies(req.policies, input_map)
+    policy_file = load_policy_file(req.policies, input_map)
     specs: list[VariableSpec] = load_variables(req.variables) if req.variables else []
     check = load_check_against(req.check_against) if req.check_against else None
     targets = parse_outputs(req.outputs)
@@ -1117,6 +1370,7 @@ def calc(req: CalcRequest) -> CalcResult:
         graph = open_graph(req.workbook, req.ir, work / "ir")
         # Before the date-text swaps: a cell in an array's range is computed, not text.
         graph.add_arrays(array_ranges(req.workbook))
+        graph.add_merges(merged_ranges(req.workbook))
         # Cells proved the same for every policy: they keep the value the trust run
         # compares with Excel's.
         moving_early = _moving_cells(graph, input_map, check)
@@ -1129,9 +1383,11 @@ def calc(req: CalcRequest) -> CalcResult:
         )
         for cell, swaps in prepared.date_text.items():
             graph.set_formula(cell, replace_date_args(graph.formula(cell) or "", swaps))
-        variables, outputs, inputs = _resolve_targets(graph, specs, targets, input_map.fields)
+        variables, outputs, inputs, vectors = _resolve_targets(graph, specs, targets, input_map)
+        _policy_columns(policy_file, vectors)
         static_up = frozenset(graph.upstream(outputs))
         input_use = _input_use(graph, inputs, static_up, input_map.id_field or "id")
+        vector_use = _vector_record(vectors, input_use)
         patterns = _merge_patterns(
             _with_unheld_externals(
                 graph,
@@ -1205,6 +1461,13 @@ def calc(req: CalcRequest) -> CalcResult:
             [a for a in graph.arrays() if a.dynamic],
             LandingCheck(graph, covered, lambda cell: probe_kinds(graph, cell)),
             static_up,
+            vectors,
+            {
+                column: vector.field.blank
+                for vector in vectors.values()
+                if vector.field.blank is not None
+                for column in vector.columns()
+            },
         )
         mismatches: dict[CellRef, _Mismatches] = {}
         check_record: dict[str, Any] | None = None
@@ -1216,7 +1479,14 @@ def calc(req: CalcRequest) -> CalcResult:
         )
         with PolicyWriter(out / "results.csv", out / "paths.csv", rows_csv) as writer:
             _policy_loop(
-                session, policies, outputs, variables, exercised, static, mismatches, writer
+                session,
+                policy_file.policies,
+                outputs,
+                variables,
+                exercised,
+                static,
+                mismatches,
+                writer,
             )
 
     write_trust_report(
@@ -1242,6 +1512,7 @@ def calc(req: CalcRequest) -> CalcResult:
             plan=plan,
             variables=variables_record(specs, variables),
             inputs=input_use,
+            vectors=vector_use,
         ),
     )
     return CalcResult(
@@ -1324,8 +1595,9 @@ def _with_unheld_externals(
 def _moving_cells(
     graph: WorkbookGraph, input_map: InputMap, check: CheckAgainst | None
 ) -> set[CellRef]:
-    """The cells policies set: mapped inputs and the selector. Targets that do not
-    resolve are skipped here; :func:`_resolve_targets` reports them."""
+    """The cells policies set: mapped inputs (every cell of a range field) and the
+    selector. Targets that do not resolve are skipped here; :func:`_resolve_targets`
+    reports them."""
     targets = [(target, f"map field {name!r}") for name, target in input_map.fields.items()]
     if check is not None and check.selector is not None:
         targets.append((check.selector, "selector"))
@@ -1333,6 +1605,11 @@ def _moving_cells(
     for target, what in targets:
         try:
             cells.add(_input_cell(graph, target, what))
+        except CalcInputError:
+            continue
+    for vf in input_map.vectors.values():
+        try:
+            cells.update(_vector_inputs(graph, vf)[1].values())
         except CalcInputError:
             continue
     return cells

@@ -74,6 +74,7 @@ def make_book(tmp_path: Path) -> Callable[..., Path]:
         validations: list[tuple[str, list[str]]] | None = None,
         local_names: dict[tuple[str, str], str] | None = None,
         list_sources: list[tuple[str, str]] | None = None,
+        merges: list[tuple[str, str]] | None = None,
     ) -> Path:
         wb = openpyxl.Workbook()
         wb.remove(wb.active)
@@ -110,6 +111,9 @@ def make_book(tmp_path: Path) -> Callable[..., Path]:
             dv = DataValidation(type="list", formula1=source)
             wb[sheet_name.strip("'").replace("''", "'")].add_data_validation(dv)
             dv.add(cell)
+        # Merged cells, as (sheet, range): Excel keeps the value in the top-left cell.
+        for sheet_name, rng in merges or []:
+            wb[sheet_name].merge_cells(rng)
 
         path = tmp_path / f"{name}.xlsx"
         raw = tmp_path / f"{name}.raw.xlsx"

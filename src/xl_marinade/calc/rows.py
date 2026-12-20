@@ -57,18 +57,30 @@ def _variable_cells(spec: VariableSpec, graph: WorkbookGraph) -> VariableCells:
         if len(cells) != 1:
             raise CalcInputError(f"variable {spec.name!r}: 'cell' must be a single cell")
         return VariableCells(spec.name, cells, None)
+    return VariableCells(
+        spec.name, line_cells(cells, spec.target, f"variable {spec.name!r}"), spec.period_start
+    )
+
+
+def line_cells(cells: list[CellRef], target: str, what: str) -> list[CellRef]:
+    """``cells`` in period order: they must run down one column or across one row of one
+    sheet (shared by ``vars.json`` ranges, ``map.json`` range fields and ``check.json``
+    range outputs).
+
+    Raises:
+        CalcInputError: naming ``what`` and ``target`` for a range over more than one
+            sheet (a name with areas on several sheets) or a 2-D range.
+    """
     sheets = sorted({c.sheet for c in cells})
     if len(sheets) > 1:
         # Periods follow rows, so cells from two sheets would interleave.
         raise CalcInputError(
-            f"variable {spec.name!r}: range {spec.target!r} spans more than one sheet "
+            f"{what}: range {target!r} spans more than one sheet "
             f"({', '.join(sheets)}); give one row or one column of one sheet"
         )
     if len({c.col for c in cells}) > 1 and len({c.row for c in cells}) > 1:
-        raise CalcInputError(
-            f"variable {spec.name!r}: 2-D range {spec.target!r}; use one row or one column"
-        )
-    return VariableCells(spec.name, sorted(cells, key=lambda c: (c.row, c.col)), spec.period_start)
+        raise CalcInputError(f"{what}: 2-D range {target!r}; use one row or one column")
+    return sorted(cells, key=lambda c: (c.row, c.col))
 
 
 def period_0_cell(var: VariableCells) -> CellRef | None:
