@@ -265,6 +265,8 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
     text = raw.strip(" ")
     if _ISO_DATE.fullmatch(text):
         return _iso_serial(raw, text)
+    if _pre_1900_date(text):
+        raise _early_date(raw)
     if text.upper() in (_TRUE, _FALSE):
         return text.upper() == _TRUE
     if _PLAIN_NUMBER.fullmatch(text):
@@ -282,41 +284,74 @@ def _before_march_1900(text: str) -> bool:
 
 
 def _early_date_text(text: str) -> bool:
-    """True when ``text`` in a Text cell is a date a date function reads as before
-    1900-03-01: an ISO date, or a date shape :func:`_is_locale_date` recognises read as
-    the engine reads it (month first, day first when the first part cannot be a month,
-    year first when it has four digits). A two-digit year is 1930-2029, never early."""
+    """True when a date function reads ``text`` as a date before 1900-03-01: an ISO
+    date, or a date shape read as the engine reads it (:func:`_engine_date`)."""
     if _ISO_DATE.fullmatch(text):
         return _before_march_1900(text)
-    if not _is_locale_date(text):
-        return False
-    month_name = _MONTH_NAME.search(text)
-    if month_name is not None:
+    read = _engine_date(text)
+    return read is not None and read < (1900, 3, 1)
+
+
+def _pre_1900_date(text: str) -> bool:
+    """True when ``text`` is a date shape the engine reads as a date before 1900."""
+    read = _engine_date(text)
+    return read is not None and read[0] < 1900
+
+
+def _engine_date(text: str) -> tuple[int, int, int] | None:
+    """``text`` as (year, month, day) when it is a date shape with a four-digit year,
+    read as the engine reads it; None otherwise.
+
+    Shapes: digits joined by / - . with the year first when the first part has four
+    digits, else month first, else day first when the first part cannot be a month
+    (``1/3/1900`` is 3 January, ``15/1/1900`` 15 January); a month and a four-digit
+    year (``1/1900``, ``1900/2``, the 1st); or a month name with a four-digit year and
+    an optional day (``15-Jan-1900``, ``Jan 1900``). A two-digit year (1930-2029) is
+    not read: it is never before 1900-03-01. A day the month does not have is not a
+    date (29 February 1900 is: Excel counts it), and a plain number (``1234.5``) is
+    never one.
+    """
+    if _PLAIN_NUMBER.fullmatch(text):
+        return None
+    if _MONTH_DATE.fullmatch(text):
+        name = _MONTH_NAME.search(text)
         numbers = re.findall(r"[0-9]+", text)
-        named = _MONTH_NUMBER[month_name.group(0)[:3].lower()]
+        years = [int(n) for n in numbers if len(n) == 4]
+        if name is None or not years:
+            return None
         days = [int(n) for n in numbers if len(n) <= 2]
-        return "1900" in numbers and _early_month_day(named, days[0] if days else 1)
+        month = _MONTH_NUMBER[name.group(0)[:3].lower()]
+        return _valid_date(years[0], month, days[0] if days else 1)
     m = _OTHER_DATE.fullmatch(text)
     if m is None:
-        return False
+        return None
     parts = [p for p in m.groups() if p is not None]
     if len(parts) == 2:
         a, b = parts
-        year, month = (a, b) if len(a) == 4 else (b, a)
-        return year == "1900" and _early_month_day(int(month), 1)
+        if len(a) == 4 and len(b) <= 2:
+            return _valid_date(int(a), int(b), 1)
+        if len(b) == 4 and len(a) <= 2:
+            return _valid_date(int(b), int(a), 1)
+        return None
     a, b, c = parts
-    if len(a) == 4:
-        year, month, day = a, b, c
-    elif 1 <= int(a) <= 12:
-        year, month, day = c, a, b
-    else:
-        year, month, day = c, b, a
-    return year == "1900" and _early_month_day(int(month), int(day))
+    if len(a) == 4 and len(b) <= 2 and len(c) <= 2:
+        return _valid_date(int(a), int(b), int(c))
+    if len(c) != 4 or len(a) > 2 or len(b) > 2:
+        return None
+    if 1 <= int(a) <= 12:
+        return _valid_date(int(c), int(a), int(b))
+    return _valid_date(int(c), int(b), int(a))
 
 
-def _early_month_day(month: int, day: int) -> bool:
-    """True for a day of January or February 1900 (29 February included: Excel has it)."""
-    return (month == 1 and 1 <= day <= 31) or (month == 2 and 1 <= day <= 29)
+def _valid_date(year: int, month: int, day: int) -> tuple[int, int, int] | None:
+    """(year, month, day) when that day exists (29 February 1900 does, in Excel)."""
+    if (year, month, day) == (1900, 2, 29):
+        return year, month, day
+    try:
+        date(max(year, 1), month, day)
+    except ValueError:
+        return None
+    return year, month, day
 
 
 def _early_date(raw: str, text_cell: bool = False) -> CalcInputError:

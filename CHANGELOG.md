@@ -57,8 +57,13 @@ schema is a versioned public contract.
   function through another formula is not checked. A date before 1900-03-01 set
   into a cell formatted Text is refused by name too, as in any other cell: a date
   function reads that text as a date in the same leap-year region. This covers an
-  ISO date and the other date shapes the engine reads (`1900-1-15`, `1/15/1900`,
-  `1900/01/15`, `15-Jan-1900`, `Jan 1900`); `3/1/1900` and later stay text.
+  ISO date and the other date shapes the engine reads, in the engine's order
+  (`1900-1-15`, `1/15/1900`, `1900/01/15`, `15-Jan-1900`, `Jan 1900`); `3/1/1900`
+  and later stay text. A date shape with a year before 1900 (`12/31/1899`,
+  `1899/12/31`, `1899-1-5`, `31-Dec-1899`) is refused the same way in any cell,
+  General or Text, as a padded ISO date before 1900 already was: the engine read
+  `12/31/1899` as a date where Excel has none (DATEDIF 44999 and DAY 31, status
+  `ok`, where Excel gives `#VALUE!`).
 
 ## [0.8.5] - 2026-12-20
 

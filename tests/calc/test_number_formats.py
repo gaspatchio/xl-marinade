@@ -25,6 +25,7 @@ from tests.calc.conftest import F  # noqa: E402
 from xl_marinade.calc import CalcRequest, CalcResult, calc  # noqa: E402
 from xl_marinade.calc.formats import text_formatted  # noqa: E402
 from xl_marinade.calc.models import CellRef  # noqa: E402
+from xl_marinade.calc.run import coerce_input  # noqa: E402
 from xl_marinade.errors import CalcInputError  # noqa: E402
 
 Book = Callable[..., Path]
@@ -138,14 +139,16 @@ def test_a_column_formatted_text_formats_its_unlisted_cells(
     assert text_formatted(book, cells) == {CellRef("Inputs", 5, 2), CellRef("Inputs", 2, 3)}
 
 
-def _text_date_book(make_book: Book) -> Path:
-    # Inputs!B1 is formatted Text; DATEDIF and DAY read it as a date. 45000 is a serial.
+def _text_date_book(make_book: Book, text: bool = True) -> Path:
+    # Inputs!B1 is formatted Text (or General); DATEDIF and DAY read it as a date. 45000
+    # is a serial.
     proj = {
         "D1": F('=DATEDIF(Inputs!B1,Inputs!B2,"d")', "#VALUE!"),
         "D2": F("=DAY(Inputs!B1)", "#VALUE!"),
     }
     sheets = {"Inputs": {"B1": "x", "B2": 45000}, "Proj": proj}
-    return make_book("textdate", sheets, number_formats={"Inputs!B1": "@"})
+    formats = {"Inputs!B1": "@"} if text else None
+    return make_book("textdate" if text else "gendate", sheets, number_formats=formats)
 
 
 @pytest.mark.parametrize(
@@ -183,7 +186,7 @@ def test_an_early_date_into_a_text_cell_is_refused_as_in_a_general_cell(
 
 
 @pytest.mark.parametrize("raw", ["1900-03-01", "3/1/1900"])
-def test_a_later_date_into_a_text_cell_stays_text(
+def test_a_text_date_the_engine_reads_as_march_1900_or_later_stays_text(
     make_book: Book, tmp_path: Path, raw: str
 ) -> None:
     # 1 March 1900 is serial 61: DATEDIF to 45000 is 45000 - 61 days, and DAY is 1.
@@ -194,3 +197,74 @@ def test_a_later_date_into_a_text_cell_stays_text(
     d1, d2 = got[("A", "Proj!D1")], got[("A", "Proj!D2")]
     assert (float(d1["value"]), d1["status"]) == (45000 - 61, "ok")
     assert (float(d2["value"]), d2["status"]) == (1, "ok")
+
+
+@pytest.mark.parametrize(
+    ("raw", "refused"),
+    [
+        ("1/3/1900", True),  # month first: 3 January 1900
+        ("3/1/1900", False),  # month first: 1 March 1900
+        ("15/1/1900", True),  # day first, as 15 cannot be a month: 15 January 1900
+        ("1900/3/1", False),  # year first, as the first part has four digits
+        ("1900/2/28", True),
+    ],
+)
+def test_a_text_date_is_read_in_the_engines_order(raw: str, refused: bool) -> None:
+    # The refusal catches what the engine misreads, so it reads a date as the engine
+    # does: year first for a four-digit first part, else month first, else day first.
+    if refused:
+        with pytest.raises(CalcInputError, match=r"before 1900-03-01"):
+            coerce_input(raw, True)
+    else:
+        assert coerce_input(raw, True) == raw
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["general", "text"])
+@pytest.mark.parametrize("raw", ["12/31/1899", "1899/12/31", "1899-1-5", "31-Dec-1899", "Dec 1899"])
+def test_a_date_before_1900_is_refused_in_any_cell(
+    make_book: Book, tmp_path: Path, raw: str, text: bool
+) -> None:
+    # The engine reads 12/31/1899 as a date (DATEDIF to 45000 gave 44999, DAY 31, with
+    # status ok) where Excel has no dates before 1900 (DATEVALUE gives #VALUE!). As the
+    # padded ISO 1899-12-31 is, these are refused by name, in a General cell with the
+    # General advice and in a Text cell with the Text advice.
+    advice = (
+        r"a date function reads this text as a date; enter a date from 1 March 1900 on"
+        if text
+        else r"give the serial number instead"
+    )
+    imap = {"id_field": "id", "fields": {"t": "Inputs!B1"}}
+    with pytest.raises(
+        CalcInputError,
+        match=rf"policy 'A' field 't' \(Inputs!B1\): '{re.escape(raw)}' is before "
+        rf"1900-03-01: Excel's 1900 date system.*{advice}",
+    ):
+        book = _text_date_book(make_book, text)
+        _run(tmp_path, book, f"id,t\nA,{raw}\n", imap, ["Proj!D1"])
+
+
+@pytest.mark.parametrize(
+    ("raw", "text", "want"),
+    [
+        ("1899", False, 1899.0),
+        ("1899", True, "1899"),
+        ("FY1899", False, "FY1899"),
+        ("FY1899", True, "FY1899"),
+        ("1234.5", False, 1234.5),  # a plain number is never a date shape
+        ("1234.5", True, "1234.5"),
+        ("1899.12", True, "1899.12"),
+        ("1900.2", True, "1900.2"),
+        ("1899-12", False, None),  # a month and a year before 1900: refused
+        ("1234-5678", False, "1234-5678"),  # an id, not a date
+        ("1234-5678", True, "1234-5678"),
+    ],
+)
+def test_a_year_or_code_that_is_not_a_date_before_1900_is_unchanged(
+    raw: str, text: bool, want: object
+) -> None:
+    if want is None:
+        with pytest.raises(CalcInputError, match=r"before 1900-03-01"):
+            coerce_input(raw, text)
+        return
+    got = coerce_input(raw, text)
+    assert got == want and type(got) is type(want)
