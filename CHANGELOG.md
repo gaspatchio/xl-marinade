@@ -69,7 +69,9 @@ schema is a versioned public contract.
   as an early date gave wrong numbers with status `ok` (`+1/15/1900`: DATEDIF 44984
   where Excel gives 44985; `Dec-31-1899`: DATEDIF 44999 where Excel gives
   `#VALUE!`). Other text is left as it was. Known gap: text Excel reads as a date
-  but the engine does not (`Jan 1900`) is not refused and stays text.
+  but the engine does not (`Jan 1900`) is not refused and stays text. A midnight
+  time held as text (`0:00`, `12:00 AM`) reads as serial 0 and is refused with a
+  message that says so.
 
 ## [0.8.5] - 2026-12-20
 

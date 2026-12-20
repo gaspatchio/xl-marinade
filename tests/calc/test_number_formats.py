@@ -330,7 +330,8 @@ _EARLY = r"is before 1900-03-01"
     ],
 )
 def test_text_plus_zero_reads_as_a_whole_number_below_61_is_refused(raw: str, text: bool) -> None:
-    with pytest.raises(CalcInputError, match=_EARLY):
+    # A read of 0 (12/30/1899) gets the serial-0 message a midnight time gets.
+    with pytest.raises(CalcInputError, match=rf"{_EARLY}|reads as serial 0 \(midnight, or 0 "):
         coerce_input(raw, text)
 
 
@@ -362,6 +363,29 @@ def test_number_like_text_is_never_refused_as_early(raw: str) -> None:
     with pytest.raises(CalcInputError) as caught:
         coerce_input(raw, False)
     assert not re.search(_EARLY, str(caught.value))
+
+
+@pytest.mark.parametrize(
+    ("raw", "text"),
+    [
+        ("0:00", True),
+        ("00:00", True),
+        ("0:00:00", True),
+        ("12:00 AM", True),
+        ("12 AM", True),
+        ("12 AM", False),
+    ],
+)
+def test_a_midnight_time_is_refused_as_serial_0(raw: str, text: bool) -> None:
+    # =A1+0 reads a midnight time as 0 (DATEVALUE gives an error): refused, with a
+    # message about serial 0 rather than a date before 1900-03-01.
+    with pytest.raises(
+        CalcInputError,
+        match=rf"^{re.escape(repr(raw))} reads as serial 0 \(midnight, or 0 January 1900\), "
+        r"which the engine does not compute as Excel does; give a later time or a date "
+        r"from 1 March 1900 on$",
+    ):
+        coerce_input(raw, text)
 
 
 def test_a_general_cell_keeps_its_earlier_refusal_for_3_1_1900() -> None:

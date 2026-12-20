@@ -261,7 +261,7 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
         if _ISO_DATE.fullmatch(text) and _before_march_1900(text):
             raise _early_date(raw, text_cell=True)
         if not _PLAIN_NUMBER.fullmatch(text) and _engine_reads_early(kept):
-            raise _early_date(raw, text_cell=True)
+            raise _early_text(raw, kept, text_cell=True)
         return kept
     # Excel's entry ignores ordinary spaces around a number, date or boolean, not other
     # white space (a non-breaking space makes the entry text).
@@ -276,8 +276,21 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
     if spelling is not None:
         raise CalcInputError(f"{raw!r} is {spelling}")
     if _engine_reads_early(raw):
-        raise _early_date(raw)
+        raise _early_text(raw, raw, text_cell=False)
     return raw
+
+
+def _early_text(raw: str, text: str, text_cell: bool) -> CalcInputError:
+    """The refusal of text the engine reads as a date before 1 March 1900; when it
+    reads as serial 0 and not as a date (a midnight time such as ``0:00``), a
+    message that fits a time."""
+    if text_number_reads(text) == (0.0, None):
+        return CalcInputError(
+            f"{raw!r} reads as serial 0 (midnight, or 0 January 1900), which the engine "
+            "does not compute as Excel does; give a later time or a date from 1 March "
+            "1900 on"
+        )
+    return _early_date(raw, text_cell=text_cell)
 
 
 def _engine_reads_early(text: str) -> bool:

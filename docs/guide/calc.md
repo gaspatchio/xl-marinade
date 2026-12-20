@@ -219,7 +219,9 @@ what is wrong, rather than a guess:
 - numbers outside the range Excel accepts (`1e-400`, `1e400`);
 - ISO dates before 1900-03-01, on a cell formatted Text too. Excel's 1900 date system
   counts a 29 February 1900 that never was, so its serials before March 1900 are a day
-  off the calendar, and it has no dates before 1900. Give the serial number instead.
+  off the calendar, and it has no dates before 1900. Give the serial number instead;
+  in a cell formatted Text, where a serial is text read as a date too, enter a date
+  from 1 March 1900 on.
 - in any cell, a value set as text (in a Text cell, or one a General cell keeps as
   text) that is not a plain number, when the engine reads it as a date before 1 March
   1900. Calc asks the engine how it reads the text: it evaluates `=DATEVALUE(A1)` and
@@ -233,6 +235,9 @@ what is wrong, rather than a guess:
   number (`5`, `1899`) is never refused this way. Known gap: text Excel reads as a
   date but the engine does not (`DATEVALUE` and `A1+0` both give `#VALUE!`, as for
   `Jan 1900`, which Excel reads as 1 January 1900) is not refused and stays text.
+  A midnight time held as text (`0:00`, `00:00`, `0:00:00`, `12:00 AM`; `12 AM` in
+  any cell) reads as serial 0 and is refused too, with a message saying so: give a
+  later time or a date from 1 March 1900 on.
 
 A number below 61 (1 March 1900) set into a cell that a formula passes directly as a
 date argument (`YEAR(Inputs!B1)`, `DATEDIF(Inputs!B1,Inputs!B2,"d")`, `EDATE`,
