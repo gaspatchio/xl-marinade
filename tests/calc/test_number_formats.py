@@ -220,14 +220,26 @@ def test_a_text_date_is_read_in_the_engines_order(raw: str, refused: bool) -> No
 
 
 @pytest.mark.parametrize("text", [False, True], ids=["general", "text"])
-@pytest.mark.parametrize("raw", ["12/31/1899", "1899/12/31", "1899-1-5", "31-Dec-1899", "Dec 1899"])
-def test_a_date_before_1900_is_refused_in_any_cell(
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # Three numbers with a four-digit year: the engine reads a serial (B1+0 gives
+        # 1, 0, -359, -328347) where Excel gives #VALUE!.
+        "12/31/1899",
+        "1899/12/31",
+        "1899-1-5",
+        "1/5/1001",
+        # A dashed day-month-year with a month name: DATEVALUE reads 31-Dec-1899 as 1.
+        "31-Dec-1899",
+    ],
+)
+def test_a_date_before_1900_the_engine_reads_is_refused_in_any_cell(
     make_book: Book, tmp_path: Path, raw: str, text: bool
 ) -> None:
-    # The engine reads 12/31/1899 as a date (DATEDIF to 45000 gave 44999, DAY 31, with
-    # status ok) where Excel has no dates before 1900 (DATEVALUE gives #VALUE!). As the
-    # padded ISO 1899-12-31 is, these are refused by name, in a General cell with the
-    # General advice and in a Text cell with the Text advice.
+    # The engine reads 12/31/1899 as a date (DATEDIF to 45000 gave 44999 and DAY 31,
+    # with status ok) where Excel has no dates before 1900 (DATEVALUE gives #VALUE!).
+    # As the padded ISO 1899-12-31 is, these are refused by name, in a General cell
+    # with the General advice and in a Text cell with the Text advice.
     advice = (
         r"a date function reads this text as a date; enter a date from 1 March 1900 on"
         if text
@@ -243,6 +255,39 @@ def test_a_date_before_1900_is_refused_in_any_cell(
         _run(tmp_path, book, f"id,t\nA,{raw}\n", imap, ["Proj!D1"])
 
 
+# A date shape before 1900 the engine does not read as a date (#VALUE!, as in Excel)
+# is left as it was: text in a Text cell, and in a General cell text, or refused as a
+# date not written YYYY-MM-DD when that recogniser takes it ("locale").
+@pytest.mark.parametrize(
+    ("raw", "general"),
+    [
+        # A month and a year: the engine gives #VALUE!.
+        ("1001-05", "1001-05"),
+        ("1850/3", "1850/3"),
+        ("1899-12", "1899-12"),
+        ("1899/12", "1899/12"),
+        ("12/1899", "12/1899"),
+        ("12-1899", "12-1899"),
+        # A month name other than a dashed 31-Dec-1899: #VALUE!.
+        ("Dec 1899", "locale"),
+        ("Dec-1899", "locale"),
+        ("1899 Dec", "locale"),
+        ("5-Jan-1899", "locale"),
+        ("31 Dec 1899", "locale"),
+        # Three numbers that are no date: #VALUE!.
+        ("2/30/1899", "2/30/1899"),
+        ("1899-13-1", "1899-13-1"),
+    ],
+)
+def test_a_date_before_1900_the_engine_does_not_read_is_unchanged(raw: str, general: str) -> None:
+    assert coerce_input(raw, True) == raw
+    if general == "locale":
+        with pytest.raises(CalcInputError, match=r"a date not written YYYY-MM-DD"):
+            coerce_input(raw, False)
+    else:
+        assert coerce_input(raw, False) == general
+
+
 @pytest.mark.parametrize(
     ("raw", "text", "want"),
     [
@@ -254,7 +299,6 @@ def test_a_date_before_1900_is_refused_in_any_cell(
         ("1234.5", True, "1234.5"),
         ("1899.12", True, "1899.12"),
         ("1900.2", True, "1900.2"),
-        ("1899-12", False, None),  # a month and a year before 1900: refused
         ("1234-5678", False, "1234-5678"),  # an id, not a date
         ("1234-5678", True, "1234-5678"),
     ],
@@ -262,9 +306,5 @@ def test_a_date_before_1900_is_refused_in_any_cell(
 def test_a_year_or_code_that_is_not_a_date_before_1900_is_unchanged(
     raw: str, text: bool, want: object
 ) -> None:
-    if want is None:
-        with pytest.raises(CalcInputError, match=r"before 1900-03-01"):
-            coerce_input(raw, text)
-        return
     got = coerce_input(raw, text)
     assert got == want and type(got) is type(want)

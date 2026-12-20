@@ -18,7 +18,7 @@ from collections.abc import Callable, Container, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 from xl_marinade.calc.config import (
     load_check_against,
@@ -164,6 +164,7 @@ _MONTH_NUMBER = {
         start=1,
     )
 }
+_DAY_MONTH_YEAR_DASHED = re.compile(rf"[0-9]{{1,2}}-(?:{_MONTHS})-[0-9]{{4}}", re.IGNORECASE)
 _FRACTION = re.compile(r"[+-]?(?:[0-9]+ +)?[0-9]+/[0-9]+")  # 1 1/2 is 1.5 in Excel
 _DOT_THOUSANDS = re.compile(r"[+-]?[0-9]{1,3}(?:\.[0-9]{3}){2,}(?:,[0-9]+)?")  # 1.234.567
 _CURRENCY = "$€£¥"
@@ -283,24 +284,53 @@ def _before_march_1900(text: str) -> bool:
     return (year, month, day) < (1900, 3, 1)
 
 
+class _ReadDate(NamedTuple):
+    """A date shape as the engine reads it; ``shape`` is ``"numeric"`` (three numbers),
+    ``"month-year"`` (two numbers) or ``"named"`` (a month name)."""
+
+    year: int
+    month: int
+    day: int
+    shape: str
+
+
 def _early_date_text(text: str) -> bool:
-    """True when a date function reads ``text`` as a date before 1900-03-01: an ISO
-    date, or a date shape read as the engine reads it (:func:`_engine_date`)."""
+    """True when a date function reads ``text`` in a Text cell as a date before
+    1900-03-01 that it does not read as Excel does: an ISO date before then, a shape in
+    January or February 1900 (:func:`_engine_date`), or a shape before 1900 that the
+    engine reads as a date (:func:`_pre_1900_date`)."""
     if _ISO_DATE.fullmatch(text):
         return _before_march_1900(text)
     read = _engine_date(text)
-    return read is not None and read < (1900, 3, 1)
+    if read is None:
+        return False
+    if read.year >= 1900:
+        return (read.year, read.month, read.day) < (1900, 3, 1)
+    return _pre_1900_date(text)
 
 
 def _pre_1900_date(text: str) -> bool:
-    """True when ``text`` is a date shape the engine reads as a date before 1900."""
+    """True when the engine reads ``text`` as a date before 1900 where Excel has none
+    (``#VALUE!``). Probed on IronCalc: three numbers with a four-digit year
+    (``12/31/1899``, ``1899-1-5``, ``1/5/1001``) read as a serial, 0 or below for all
+    but 31 December 1899; a day-month-year with a month name and dashes reads only as
+    31 December 1899 (``31-Dec-1899`` is serial 1). A month and a year (``1899-12``,
+    ``Dec 1899``) and other month-name dates give ``#VALUE!``, as in Excel: kept."""
     read = _engine_date(text)
-    return read is not None and read[0] < 1900
+    if read is None or read.year >= 1900:
+        return False
+    if read.shape == "numeric":
+        return True
+    return (
+        read.shape == "named"
+        and (read.year, read.month, read.day) == (1899, 12, 31)
+        and _DAY_MONTH_YEAR_DASHED.fullmatch(text) is not None
+    )
 
 
-def _engine_date(text: str) -> tuple[int, int, int] | None:
-    """``text`` as (year, month, day) when it is a date shape with a four-digit year,
-    read as the engine reads it; None otherwise.
+def _engine_date(text: str) -> _ReadDate | None:
+    """``text`` as the engine reads it when it is a date shape with a four-digit year;
+    None otherwise.
 
     Shapes: digits joined by / - . with the year first when the first part has four
     digits, else month first, else day first when the first part cannot be a month
@@ -321,7 +351,7 @@ def _engine_date(text: str) -> tuple[int, int, int] | None:
             return None
         days = [int(n) for n in numbers if len(n) <= 2]
         month = _MONTH_NUMBER[name.group(0)[:3].lower()]
-        return _valid_date(years[0], month, days[0] if days else 1)
+        return _valid_date(years[0], month, days[0] if days else 1, "named")
     m = _OTHER_DATE.fullmatch(text)
     if m is None:
         return None
@@ -329,29 +359,28 @@ def _engine_date(text: str) -> tuple[int, int, int] | None:
     if len(parts) == 2:
         a, b = parts
         if len(a) == 4 and len(b) <= 2:
-            return _valid_date(int(a), int(b), 1)
+            return _valid_date(int(a), int(b), 1, "month-year")
         if len(b) == 4 and len(a) <= 2:
-            return _valid_date(int(b), int(a), 1)
+            return _valid_date(int(b), int(a), 1, "month-year")
         return None
     a, b, c = parts
     if len(a) == 4 and len(b) <= 2 and len(c) <= 2:
-        return _valid_date(int(a), int(b), int(c))
+        return _valid_date(int(a), int(b), int(c), "numeric")
     if len(c) != 4 or len(a) > 2 or len(b) > 2:
         return None
     if 1 <= int(a) <= 12:
-        return _valid_date(int(c), int(a), int(b))
-    return _valid_date(int(c), int(b), int(a))
+        return _valid_date(int(c), int(a), int(b), "numeric")
+    return _valid_date(int(c), int(b), int(a), "numeric")
 
 
-def _valid_date(year: int, month: int, day: int) -> tuple[int, int, int] | None:
-    """(year, month, day) when that day exists (29 February 1900 does, in Excel)."""
-    if (year, month, day) == (1900, 2, 29):
-        return year, month, day
-    try:
-        date(max(year, 1), month, day)
-    except ValueError:
-        return None
-    return year, month, day
+def _valid_date(year: int, month: int, day: int, shape: str) -> _ReadDate | None:
+    """The date when that day exists (29 February 1900 does, in Excel)."""
+    if (year, month, day) != (1900, 2, 29):
+        try:
+            date(max(year, 1), month, day)
+        except ValueError:
+            return None
+    return _ReadDate(year, month, day, shape)
 
 
 def _early_date(raw: str, text_cell: bool = False) -> CalcInputError:
