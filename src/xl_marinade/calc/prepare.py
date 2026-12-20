@@ -20,6 +20,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from xl_marinade.calc.date_text import replace_date_args
 from xl_marinade.calc.models import ArrayRange, CellRef, _col_to_number
 from xl_marinade.errors import CalcInputError
 
@@ -78,6 +79,8 @@ class PreparedCopy:
     data_table_cells: list[CellRef] = field(default_factory=list)
     held_externals: dict[CellRef, list[str]] = field(default_factory=dict)
     arrays: list[ArrayRange] = field(default_factory=list)
+    date_text: dict[CellRef, dict[str, str]] = field(default_factory=dict)
+    """The date-text swaps applied, per cell (see :mod:`xl_marinade.calc.date_text`)."""
     """Every array formula's range, anchors sorted."""
 
 
@@ -177,6 +180,25 @@ def _external_cache(z: zipfile.ZipFile, link_parts: list[str]) -> _ExtCache:
     return cache
 
 
+def array_ranges(src: Path) -> list[ArrayRange]:
+    """Every array formula's range in ``src``, read from the sheet XML (the IR records
+    only each anchor). The same ranges :func:`prepare_engine_copy` reports.
+
+    Raises:
+        CalcInputError: if ``src`` is not a readable xlsx package.
+    """
+    try:
+        with zipfile.ZipFile(src) as z:
+            sheets, _ = _workbook_parts(z)
+            out: list[ArrayRange] = []
+            for part, sheet in sheets.items():
+                if part in z.namelist():
+                    out.extend(_array_ranges(z.read(part).decode("utf-8"), sheet))
+    except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+        raise CalcInputError(f"cannot read workbook {src}: {exc}") from exc
+    return sorted(out, key=lambda a: a.anchor)
+
+
 def count_external_refs(formula: str) -> int:
     """How many references into other workbooks ``formula`` holds (strings skipped).
 
@@ -234,6 +256,7 @@ class _SheetResult:
     data_table_cells: list[CellRef]
     held: dict[CellRef, list[str]]
     arrays: list[ArrayRange]
+    date_text: dict[CellRef, dict[str, str]]
 
 
 def _rect_cells(sheet: str, ref: str) -> list[CellRef]:
@@ -277,7 +300,9 @@ def _array_ranges(xml: str, sheet: str) -> list[ArrayRange]:
     return out
 
 
-def _prepare_sheet(xml: str, sheet: str, rewriter: _Rewriter) -> _SheetResult:
+def _prepare_sheet(
+    xml: str, sheet: str, rewriter: _Rewriter, date_text: dict[CellRef, dict[str, str]]
+) -> _SheetResult:
     # Pass 1: data-table rectangles, and array/spill rectangles. Only an array's anchor
     # holds the <f>; its other cells hold Excel's results as bare <v>, which the engine
     # would otherwise load as constants.
@@ -293,6 +318,7 @@ def _prepare_sheet(xml: str, sheet: str, rewriter: _Rewriter) -> _SheetResult:
     held: dict[CellRef, list[str]] = {}
     shared_held: dict[str, list[str]] = {}
     shared_children: dict[str, list[CellRef]] = defaultdict(list)
+    applied: dict[CellRef, dict[str, str]] = {}
 
     def fix_cell(m: re.Match[str]) -> str:
         nonlocal stripped
@@ -321,7 +347,14 @@ def _prepare_sheet(xml: str, sheet: str, rewriter: _Rewriter) -> _SheetResult:
                     shared_children[si].append(cell)
                 return fm.group(0)
             plain = _xml_unescape(text)
-            new, refs = rewriter.rewrite(plain, shared=shared)
+            source = plain
+            swaps = date_text.get(cell) if cell is not None else None
+            # Not in a shared formula (its other cells shift the text) or an array.
+            if swaps and cell is not None and not shared and attrs_d.get("t") != "array":
+                source = replace_date_args(plain, swaps)
+                if source != plain:
+                    applied[cell] = swaps
+            new, refs = rewriter.rewrite(source, shared=shared)
             if refs and cell is not None:
                 held[cell] = refs
                 if shared:
@@ -337,7 +370,7 @@ def _prepare_sheet(xml: str, sheet: str, rewriter: _Rewriter) -> _SheetResult:
     for si, refs in shared_held.items():
         for child in shared_children.get(si, []):
             held.setdefault(child, list(refs))
-    return _SheetResult(out, stripped, sorted(table_cells), held, arrays)
+    return _SheetResult(out, stripped, sorted(table_cells), held, arrays, applied)
 
 
 _DEFINED_NAME_RE = re.compile(r"(<definedName\b[^>]*>)(.*?)(</definedName>)", re.S)
@@ -403,13 +436,22 @@ def relative_names(texts: dict[tuple[str | None, str], str]) -> set[tuple[str | 
     return {key for key, text in texts.items() if has_relative_reference(text)}
 
 
-def prepare_engine_copy(src: Path, dst: Path, *, as_of: date | None) -> PreparedCopy:
+def prepare_engine_copy(
+    src: Path,
+    dst: Path,
+    *,
+    as_of: date | None,
+    date_text: dict[CellRef, dict[str, str]] | None = None,
+) -> PreparedCopy:
     """Write the engine copy of ``src`` to ``dst``.
 
     The same rewrites apply to defined names in ``xl/workbook.xml``. External references
     with no cached value are left as they are: IronCalc then gives an error (``#REF!``,
     or ``#ERROR!`` when the book has an external-link part) and the trust run reports
     the cell. ``stripped`` counts formula cells plus the non-anchor cells of array ranges.
+    ``date_text`` gives, per formula cell, references to replace in date-function
+    arguments (:func:`~xl_marinade.calc.date_text.date_text_swaps`); they are applied
+    before the other rewrites, except in shared and array formulas.
 
     Raises:
         CalcInputError: if ``src`` is not a readable xlsx package.
@@ -422,6 +464,7 @@ def prepare_engine_copy(src: Path, dst: Path, *, as_of: date | None) -> Prepared
     table_cells: list[CellRef] = []
     held: dict[CellRef, list[str]] = {}
     arrays: list[ArrayRange] = []
+    applied: dict[CellRef, dict[str, str]] = {}
     with zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
         try:
             sheets, link_parts = _workbook_parts(zin)
@@ -434,12 +477,13 @@ def prepare_engine_copy(src: Path, dst: Path, *, as_of: date | None) -> Prepared
             if item.filename == "xl/workbook.xml":
                 data = _prepare_workbook_xml(data.decode("utf-8"), rewriter).encode("utf-8")
             elif sheet is not None:
-                res = _prepare_sheet(data.decode("utf-8"), sheet, rewriter)
+                res = _prepare_sheet(data.decode("utf-8"), sheet, rewriter, date_text or {})
                 data = res.xml.encode("utf-8")
                 stripped += res.stripped
                 table_cells.extend(res.data_table_cells)
                 held.update(res.held)
                 arrays.extend(res.arrays)
+                applied.update(res.date_text)
             zout.writestr(item, data)
     logger.debug(
         "engine copy {}: {} formula cells stripped, {} data-table cells, {} held externals",
@@ -454,4 +498,5 @@ def prepare_engine_copy(src: Path, dst: Path, *, as_of: date | None) -> Prepared
         sorted(table_cells),
         dict(sorted(held.items())),
         sorted(arrays, key=lambda a: a.anchor),
+        dict(sorted(applied.items())),
     )

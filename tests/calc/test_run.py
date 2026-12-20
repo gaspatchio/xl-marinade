@@ -793,12 +793,13 @@ def test_check_against_id_column_walks_past_an_empty_text_id(
 
 
 def test_inherited_failures_point_at_the_root(make_book: Book, tmp_path: Path) -> None:
-    # The engine cannot read "December 2023" as a date, so YEAR fails in Calc!B1 and
-    # the error flows on to B2 and B3. Only B1 names the cause.
+    # The engine cannot read "Dec-23" as a date (and with no four-digit year calc does
+    # not rewrite it), so YEAR fails in Calc!B1 and the error flows on to B2 and B3.
+    # Only B1 names the cause.
     sheets = {
         "Inputs": {"B1": 40},
         "Calc": {
-            "A1": "December 2023",
+            "A1": "Dec-23",
             "B1": F("=YEAR(Calc!A1)", 2023),
             "B2": F("=Calc!B1+Inputs!B1", 2063),
             "B3": F("=Calc!B2*2", 4126),

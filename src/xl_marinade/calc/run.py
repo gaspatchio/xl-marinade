@@ -27,6 +27,7 @@ from xl_marinade.calc.config import (
     load_variables,
     parse_outputs,
 )
+from xl_marinade.calc.date_text import date_text_swaps, read_date_text, replace_date_args
 from xl_marinade.calc.engine import (
     Engine,
     EngineValue,
@@ -39,6 +40,7 @@ from xl_marinade.calc.models import (
     ArrayRange,
     CellRef,
     CheckAgainst,
+    InputMap,
     Policy,
     Reason,
     ReasonKind,
@@ -63,7 +65,12 @@ from xl_marinade.calc.patterns import (
     input_dependent_lookups,
     scan_patterns,
 )
-from xl_marinade.calc.prepare import PreparedCopy, count_external_refs, prepare_engine_copy
+from xl_marinade.calc.prepare import (
+    PreparedCopy,
+    array_ranges,
+    count_external_refs,
+    prepare_engine_copy,
+)
 from xl_marinade.calc.probes import (
     ProbeKind,
     ProbePlan,
@@ -97,7 +104,14 @@ from xl_marinade.calc.status import (
     same_path,
     unplaced_roots,
 )
-from xl_marinade.calc.trust import RootFailure, TrustResult, root_failures, run_trust, same
+from xl_marinade.calc.trust import (
+    RootFailure,
+    TrustFailure,
+    TrustResult,
+    root_failures,
+    run_trust,
+    same,
+)
 from xl_marinade.errors import CalcError, CalcInputError, WorkbookRefused
 
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -1099,8 +1113,16 @@ def calc(req: CalcRequest) -> CalcResult:
     with tempfile.TemporaryDirectory(prefix="marinade-calc-") as tmp:
         work = Path(tmp)
         graph = open_graph(req.workbook, req.ir, work / "ir")
-        prepared = prepare_engine_copy(req.workbook, work / "engine.xlsx", as_of=req.as_of)
-        graph.add_arrays(prepared.arrays)
+        # Before the date-text swaps: a cell in an array's range is computed, not text.
+        graph.add_arrays(array_ranges(req.workbook))
+        prepared = prepare_engine_copy(
+            req.workbook,
+            work / "engine.xlsx",
+            as_of=req.as_of,
+            date_text=date_text_swaps(graph, inputs=_moving_cells(graph, input_map, check)),
+        )
+        for cell, swaps in prepared.date_text.items():
+            graph.set_formula(cell, replace_date_args(graph.formula(cell) or "", swaps))
         variables, outputs, inputs = _resolve_targets(graph, specs, targets, input_map.fields)
         static_up = frozenset(graph.upstream(outputs))
         input_use = _input_use(graph, inputs, static_up, input_map.id_field or "id")
@@ -1118,14 +1140,14 @@ def calc(req: CalcRequest) -> CalcResult:
             input_dependent_lookups(graph, set(inputs.values())),
             _relative_lists(graph, inputs),
         )
+        moving = set(inputs.values())
+        if check is not None and check.selector is not None:
+            moving.add(_input_cell(graph, check.selector, "selector"))
         with quiet_native_output():
             engine = Engine.load(prepared.path, req.workbook)
         # Refused cells refuse their dependants anyway: probing them would only use up
         # the cap (and their readings vouch for nothing).
         upstream = [c for c in static_up if graph.formula(c) is not None and c not in patterns]
-        moving = set(inputs.values())
-        if check is not None and check.selector is not None:
-            moving.add(_input_cell(graph, check.selector, "selector"))
         region = _landing_region(graph, set(upstream), patterns)
         plan = plan_probes(
             graph, upstream, cap=req.probe_cap, as_of=req.as_of, inputs=moving, extra=region
@@ -1136,11 +1158,15 @@ def calc(req: CalcRequest) -> CalcResult:
             engine.evaluate()
         # A refused array formula refuses every cell of its range: none is checked.
         refused_cells = set(patterns) | {m for a in patterns for m in graph.array_members(a)}
-        trust = run_trust(
-            engine,
+        trust = _with_date_text_hints(
             graph,
-            tolerance=req.tolerance,
-            skip=refused_cells | set(prepared.data_table_cells),
+            set(prepared.date_text),
+            run_trust(
+                engine,
+                graph,
+                tolerance=req.tolerance,
+                skip=refused_cells | set(prepared.data_table_cells),
+            ),
         )
         failing = {f.cell for f in trust.failures}
         roots = root_failures(graph, trust.failures)
@@ -1274,6 +1300,56 @@ def _with_unheld_externals(
         if reason not in bucket:
             bucket.append(reason)
     return {cell: sorted(rs, key=reason_key) for cell, rs in sorted(out.items())}
+
+
+def _moving_cells(
+    graph: WorkbookGraph, input_map: InputMap, check: CheckAgainst | None
+) -> set[CellRef]:
+    """The cells policies set: mapped inputs and the selector. Targets that do not
+    resolve are skipped here; :func:`_resolve_targets` reports them."""
+    targets = [(target, f"map field {name!r}") for name, target in input_map.fields.items()]
+    if check is not None and check.selector is not None:
+        targets.append((check.selector, "selector"))
+    cells: set[CellRef] = set()
+    for target, what in targets:
+        try:
+            cells.add(_input_cell(graph, target, what))
+        except CalcInputError:
+            continue
+    return cells
+
+
+def _with_date_text_hints(
+    graph: WorkbookGraph, rewritten: set[CellRef], trust: TrustResult
+) -> TrustResult:
+    """``trust`` with each engine error or wrong value that reads date text from a
+    constant cell saying so: the engine reads only ISO and US date text, and calc
+    rewrites only text with one reading, for the date functions
+    (:mod:`xl_marinade.calc.date_text`)."""
+    failures: list[TrustFailure] = []
+    for failure in trust.failures:
+        reason = failure.reason
+        date_error = reason.kind is ReasonKind.engine_error and "engine '#VALUE!'" in reason.detail
+        if failure.cell not in rewritten and (
+            date_error or reason.kind is ReasonKind.silently_wrong
+        ):
+            texts = [
+                p
+                for p in sorted(graph.precedents(failure.cell))
+                if graph.formula(p) is None
+                and isinstance(stored := graph.stored(p), str)
+                and (_is_locale_date(stored.strip()) or read_date_text(stored) is not None)
+            ]
+            if texts:
+                where = ", ".join(f"{graph.stored(p)!r} in {p.a1()}" for p in texts[:3])
+                reason = Reason(
+                    reason.kind,
+                    reason.root,
+                    f"{reason.detail}; reads date text the engine may read differently "
+                    f"from Excel ({where}): enter it as a date, or as yyyy-mm-dd text",
+                )
+        failures.append(TrustFailure(failure.cell, reason))
+    return TrustResult(trust.checked, trust.reproduced, failures)
 
 
 def _static_roots(

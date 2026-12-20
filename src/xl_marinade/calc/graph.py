@@ -388,6 +388,11 @@ class WorkbookGraph:
                 out.append((sheet, r1, c1, r2, c2))
         return out
 
+    def ref_rects(self, cell: CellRef, ref: str) -> list[_Rect]:
+        """The rectangles a reference in ``cell``'s formula covers: a cell, a range, a
+        whole row or column, or a defined name over cells (not a relative one)."""
+        return self._ref_rects(cell, ref)
+
     def _add_rect_edges(self, cell: CellRef, rects: list[_Rect], max_row: dict[str, int]) -> None:
         for sheet, r1, c1, r2, c2 in rects:
             if (r1, c1) == (r2, c2):
@@ -503,6 +508,17 @@ class WorkbookGraph:
     def formula(self, cell: CellRef) -> str | None:
         """A1 formula text without ``=``, or None for a constant or unknown cell."""
         return self._formula.get(cell)
+
+    def set_formula(self, cell: CellRef, text: str) -> None:
+        """Replace a formula cell's text (without ``=``) where the engine copy holds a
+        rewritten formula, so the probes are planned from what the engine computes.
+        The edges are left as they are. The cell gets a family of its own: its probes
+        then count only for itself, and a copied-down sibling that reads real dates
+        does not vouch for a branch that reads the rewritten text."""
+        if cell not in self._formula:
+            raise KeyError(f"{cell.a1()} holds no formula")
+        self._formula[cell] = text
+        self._family[cell] = f"{cell.a1()}|date text"
 
     def formula_cells(self) -> list[CellRef]:
         """Every formula cell, sorted: cells holding a formula, and every other cell of
