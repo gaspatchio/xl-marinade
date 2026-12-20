@@ -30,7 +30,7 @@ pip install 'xl-marinade[calc]'
 | Option | File | What it holds |
 |---|---|---|
 | `WORKBOOK` | `.xlsx` / `.xlsm` | The model, saved by Excel so it carries stored values. |
-| `--policies` | `policies.csv` | One row per input set. An id column plus one column per mapped field. UTF-8 (save from Excel as "CSV UTF-8"). Values are read exactly as written, spaces included; ids stay text and lose surrounding spaces, also where the id is mapped to a cell. A blank value (empty or only spaces), a duplicate id, a duplicate column name or a row with more values than the header has names (an unquoted `250,000`) is an error, and so is a value under a column with no name. Columns with no name (the empty trailing columns some exports add) are ignored while they are empty, and so are empty values past the last column. |
+| `--policies` | `policies.csv` | One row per input set. An id column plus one column per mapped field (one per period for a range field: `prem[1]`, `prem[2]`, ...). UTF-8 (save from Excel as "CSV UTF-8"). Values are read exactly as written, spaces included; ids stay text and lose surrounding spaces, also where the id is mapped to a cell. A blank value (empty or only spaces), a duplicate id, a duplicate column name, a row with more values than the header has names (an unquoted `250,000`) or a row that stops before the header's last named column (it would leave every later column blank, even where a blank is allowed) is an error, and so is a value under a column with no name. Columns with no name (the empty trailing columns some exports add) are ignored while they are empty, and so are empty values past the last column. |
 | `--map` | `map.json` | Which cell or defined name each field sets. |
 | `--outputs` | repeatable | Output cells, ranges or defined names (`'Results!B5:B64'`). Ranges expand to cells. |
 | `--variables` | `vars.json` | Optional. Named output variables for `rows.csv`. |
@@ -43,11 +43,11 @@ last one.
 ### Targets
 
 `--outputs` and `vars.json` take a cell (`Inputs!C3`), a range (`Proj!C11:C130`) or
-a defined name. `map.json` fields and the output and selector entries of `check.json`
-take a single cell, or a defined name over one; a range is refused with the number of
-cells it covers. To feed a vector, such as a premium by year, map one field per cell
-and give each its own column in `policies.csv`; to check one, list each cell with its
-own results column. The `sheet` entries of `check.json` take a sheet name, in any case. Sheet names and defined names ignore case letter by
+a defined name. A `map.json` field takes a single cell, or a defined name over one, or
+a range written as an object (see [range fields](#range-fields-vectors)); a range given
+as a plain string is refused with the number of cells it covers. A `check.json` output
+takes a cell, or a range with a run of results columns (`"Proj!C3:C7": "C:G"`). The
+`check.json` selector takes a single cell. The `sheet` entries of `check.json` take a sheet name, in any case. Sheet names and defined names ignore case letter by
 letter, as in Excel (`Straße` and `Strasse` stay two names), and names may use letters
 of any script (`Ärger`, `税率`). A file that defines two names differing only in case,
 which Excel itself does not allow, has a target naming them refused as ambiguous.
@@ -106,49 +106,160 @@ did not request is accepted. `run.json` records, under
 Before each input set, every mapped input is reset to its stored value. A value outside
 the cell's data-validation list refuses that input set's outputs.
 
-Values are converted the way Excel converts what is typed into the cell, by the type of
-the value the cell holds:
+#### Range fields (vectors)
 
-- A number cell takes a plain decimal (`40`, `-1.5`, `.5`, `4e1`, `0042`) or an ISO date
-  (`2024-06-30`), which becomes its Excel serial (45473). Spaces around it are ignored,
-  as Excel ignores them when it enters a number; other white space, such as the
-  non-breaking space pasted text often carries, is refused by name.
-- A boolean cell takes `TRUE` or `FALSE`, in any case.
-- A text cell takes the text as written, spaces included (`"  A "` is four characters),
-  even when it looks like a number, less one leading apostrophe: Excel's entry prefix, so
-  `'123` sets the text `123`.
-- A cell the workbook saved empty takes an ISO date as its serial, `TRUE`/`FALSE` (any
-  case) as a boolean and a plain decimal as a number; any other text stays text.
+An input that holds one value per period, such as a premium schedule by year, a sum
+assured schedule or a fund split, is written with the `vars.json` vocabulary:
 
-On a number cell or an empty one, these are errors that name the policy, the field and
+```json
+{
+  "id_field": "id",
+  "fields": {
+    "rate": "Inputs!B1",
+    "prem": {"range": "Inputs!B3:B7", "period_start": 1}
+  }
+}
+```
+
+`policies.csv` then has one column per period, numbered from `period_start`:
+
+```
+id,rate,prem[1],prem[2],prem[3],prem[4],prem[5]
+A,0.10,200,210,220,230,240
+```
+
+The range becomes one input per cell: `prem[1]` sets `Inputs!B3`, `prem[2]` sets
+`Inputs!B4`, and so on. Each cell is then an ordinary input, with every check above:
+it is reset to its stored value before each input set, it is checked against its own
+dropdown list, it must hold a constant, and it must be read by a formula. `run.json`
+records each cell under `inputs` (`prem[1]`, ... with `vector` and `period`) and each
+range field under `vectors` (`range`, `period_start`, `periods`, `cells`, `blank`).
+Statuses stay per output cell; `results.csv`, `rows.csv` and `paths.csv` do not change.
+
+Setting only the first cell of a range would leave the others at their stored values.
+The trust run reproduces those stored values, so nothing would notice: a 5-year
+schedule stored at 100 a year, set to 200 a year, would total 660 with status `ok`
+instead of 1,100. So every cell of the range is set, and each of these is an error
+that names the field and the cell:
+
+- a 2-D range, or a name whose areas lie on more than one sheet (the same rule as
+  `vars.json`);
+- a whole column or row (`Inputs!B:B`, `Inputs!3:3`, or a name over one). It starts at
+  row 1 or column A, usually a header, and ends where the sheet's used range ends, so
+  its periods would move as the sheet grows. Give the first and last cell instead;
+- a missing period column (`prem[5]` when the range has 5 cells from period 1);
+- an extra period column (`prem[6]`, or `prem[0]` when periods start at 1): it would set
+  nothing, so it is refused rather than ignored. A bare `prem` column, or a period
+  written `prem[01]` or `prem[x]`, is refused too, and so is a column that differs from
+  the field's name only in case (`Prem[6]` next to `prem[1]`..`prem[5]`), which would
+  otherwise be ignored as unmapped;
+- a cell of the range that holds a formula or lies in an array formula's range;
+- a cell of the range that no formula reads. This catches a range one row off, which
+  would put each value one period late; the error says the range may be shifted and
+  names the cell just before or after it when a formula reads that one;
+- a cell of the range that another field sets too (checked cell by cell, against
+  one-cell fields and other ranges alike);
+- a cell inside a merged cell other than its top-left cell. Excel keeps a merge's value
+  only in its top-left cell, so a value set into another cell of the merge is one Excel
+  could never hold. This applies to one-cell fields too. To map a range of merged
+  cells, such as premiums in `B3:C3`, `D3:E3` and `F3:G3`, define a name over each
+  merge's top-left cell (`Inputs!$B$3,Inputs!$D$3,Inputs!$F$3`) and give that name as
+  the range; the error suggests one;
+- a blank value, as for a one-cell field, unless the field opts in.
+
+A policy whose term is shorter than the range leaves the later periods blank. A blank is
+refused unless the field opts in with `"blank": "stored"`: the cell then keeps the value
+the workbook stores for that input set.
+
+```json
+"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blank": "stored"}
+```
+
+There is no default, because keeping the stored value is not always what a blank means.
+Clearing a blank cell is not supported yet: `"blank": "clear"` is refused when the map is
+loaded, because the engine reads an empty date cell differently from Excel. The opt-in
+applies to a blank cell of a `check.json` input table for that field too, and `run.json`
+records it under `vectors`. A name for a range field must not hold `[` or `]`, and a
+one-cell field may not have the name of one of its columns (`prem[2]`).
+
+A policy value is converted by the input cell's number format, not by the value the cell
+holds (calc reads each input cell's format from the workbook: the cell's own, or its
+row's or column's for a cell the sheet does not list):
+
+- A cell formatted Text (`@`) keeps the value as text, as written, spaces included
+  (`"  A "` is four characters), even when it looks like a number or a date, less one
+  leading apostrophe (`'123` sets the text `123`). The one exception is text a formula
+  reads as a date before 1 March 1900 (below): it is refused by name, with the advice
+  to enter a date from 1 March 1900 on.
+- Any other cell, whatever it held before, reads a plain number (`40`, `-1.5`, `.5`,
+  `4e1`, `0042`) as that number, an ISO date (`2024-06-30`) as its Excel serial (45473),
+  and `TRUE` or `FALSE` in any case as a boolean; anything else is text (`abc`, `1_000`,
+  `inf`). Spaces around a number, date or boolean are ignored; other white space, such
+  as the non-breaking space pasted text often carries, is refused by name.
+
+A policy value is the cell's *value*, not what someone would type into it. Excel's
+typing rules for other formats are not applied: a cell formatted as a percentage takes
+`0.05` for 5% (write `0.05`, not `5`, which sets 500%). Numbers keep Python float
+precision, with no 15-digit truncation (see below).
+
+So `200` set over a placeholder such as `-` is the number 200, which `SUM` and `COUNT`
+count, and `5` set into a cell holding `TRUE` is the number 5. Keeping a number as text
+because the cell held text would drop it from every total without a word.
+
+On a cell not formatted Text, these are errors that name the policy, the field and
 what is wrong, rather than a guess:
 
 - spellings Excel reads by the locale's rules: `5%`, `1,000`, `1,5`, `1.234.567`,
   `$100`, `(100)`, `4 000`, digits other than 0-9 (`٤٠`, `１２３`), fractions (`1 1/2`),
   times and date-times (`12:30`, `3:2`, `2024-06-30T12:00`), and dates not written
   `YYYY-MM-DD`. Give a plain decimal or an ISO date instead;
-- a leading apostrophe (`'123`): Excel makes the rest text, which a number or empty
-  cell would not hold as calc reads it, so give the value without it;
+- a leading apostrophe (`'123`): Excel makes the rest text, so give the value without
+  it, or format the cell as Text;
 - error values such as `#N/A`;
 - numbers outside the range Excel accepts (`1e-400`, `1e400`);
-- ISO dates before 1900-03-01. Excel's 1900 date system counts a 29 February 1900 that
-  never was, so its serials before March 1900 are a day off the calendar, and it has no
-  dates before 1900. Give the serial number instead.
+- ISO dates before 1900-03-01, on a cell formatted Text too. Excel's 1900 date system
+  counts a 29 February 1900 that never was, so its serials before March 1900 are a day
+  off the calendar, and it has no dates before 1900. Give the serial number instead;
+  in a cell formatted Text, where a serial is text read as a date too, enter a date
+  from 1 March 1900 on.
+- in any cell, a value set as text (in a Text cell, or one a General cell keeps as
+  text) that is not a plain number, when the engine reads it as a date before 1 March
+  1900. Calc asks the engine how it reads the text: it evaluates `=DATEVALUE(A1)` and
+  `=A1+0` with the text in a scratch cell, and refuses the value when `DATEVALUE`
+  gives a number below 61, or when the text is not number-like and `A1+0` gives a
+  whole number below 61 (a date reads as a whole number; `12:00`, 0.5, is kept).
+  Number-like text is text that is a number once currency symbols (`$ € £ ¥`), `%`,
+  thousands commas, white space and one sign or one pair of surrounding parentheses
+  are removed (`5%`, `-$1,000.00`, `(5)`); it never goes through the `A1+0` check.
+  Calc does not keep a list of date shapes. Other text stays as it was. A plain
+  number (`5`, `1899`) is never refused this way. Known gap: text Excel reads as a
+  date but the engine does not (`DATEVALUE` and `A1+0` both give `#VALUE!`, as for
+  `Jan 1900`, which Excel reads as 1 January 1900) is not refused and stays text.
+  A midnight time held as text (`0:00`, `00:00`, `0:00:00`, `12:00 AM`; `12 AM` in
+  any cell) reads as serial 0 and is refused too, with a message saying so: give a
+  later time or a date from 1 March 1900 on.
+
+A number below 61 (1 March 1900) set into a cell that a formula passes directly as a
+date argument (`YEAR(Inputs!B1)`, `DATEDIF(Inputs!B1,Inputs!B2,"d")`, `EDATE`,
+`EOMONTH`, `WEEKDAY`, `YEARFRAC`, `DAYS`, `NETWORKDAYS`, `WORKDAY` and the other date
+functions) refuses that input set for the outputs that formula feeds, with
+`input_date_unsupported` naming the cell and the value. Serials 1 to 60 are a day off
+the calendar in Excel's 1900 date system, and on serial 0 the engine gives `#NUM!` where
+Excel computes. Enter a later date. Only a reference to the cell itself, as the date
+argument, is found: a date that reaches a date function through another formula
+(`YEAR(Calc!C1)` where `Calc!C1` is `=Inputs!B1`) is not checked.
 
 A date not written `YYYY-MM-DD` is text some locale reads as a date: digits joined by
 `/`, `-` or `.` whose parts can be a day (1-31), a month (1-12) and a year (one or two
 digits, or four from 1900), in day-month-year, month-day-year or year-month-day order
 (`30/06/2024`, `6/30/2024`, `30.06.2024`, `2024/06/30`), or two of them (`10-20`,
 `6/2024`, `2024-06`); or an English month name, in any case, with a day or year
-(`30-Jun-2024`, `June 30, 2024`, `Jun 2024`). Other text stays text on an empty cell,
-so ids and codes such as `123-45-6789`, `1234-5678` or `100-200` written into a blank
-display cell are kept as written.
+(`30-Jun-2024`, `June 30, 2024`, `Jun 2024`). Other text stays text, so ids and codes
+such as `123-45-6789`, `1234-5678` or `100-200` written into a display cell are kept as
+written. `--check-against` table values are set with the type they are stored with: a
+table cell holding `TRUE` sets a boolean.
 
-A number cell also refuses any other text (`1_000`, `abc`, `inf`, `nan`); on an empty
-cell those stay text, as in Excel. `--check-against` table values are set with the type
-they are stored with: a table cell holding `TRUE` sets a boolean.
-
-A number keeps every digit it is written with. Excel keeps 15 significant digits of a
+A number keeps every digit a Python float holds. Excel keeps 15 significant digits of a
 number typed into a cell and turns the rest to zeros (`1234567890123456789` becomes
 `1234567890123450000`), so a policy value with more than 15 significant digits (a long
 policy number used as a lookup key, or a value written by a script with 17 digits) can
@@ -161,8 +272,8 @@ own name first, as in a formula). As in Excel, the check compares the value as i
 entered in its cell. Items typed into the validation itself (`"01,02"`) are text as
 written: they match ignoring case, or by value when the entry is a number. Items read
 from cells keep the cells' types: text ignores case, and a number matches number items
-only, so `2025-01-01` typed into a date cell matches a list of cells holding that date,
-while `1` typed into a number cell does not match a cell holding the text `001`. What is
+only, so `2025-01-01` set into a date cell matches a list of cells holding that date,
+while `1` set into a number cell does not match a cell holding the text `001`. What is
 not checked:
 
 - A list fed by a formula (`INDIRECT`, `OFFSET`, a name holding one, as in cascading
@@ -206,7 +317,17 @@ batch-results sheet, so the trust run can recalculate those input sets too and c
 ```
 
 `results.outputs` maps an output cell to the results-sheet column holding its stored value
-per input set; two outputs that resolve to one cell are an error. `inputs` has exactly one
+per input set; two outputs that resolve to one cell are an error. A range output, such
+as a cash-flow row by projection year, takes a run of columns written left to right:
+`{"Proj!C3:C7": "C:G"}` compares `Proj!C3` with column C, `Proj!C4` with column D, and so
+on. A range field in `inputs.table.fields` uses the same form (`{"prem": "C:G"}`). The
+run must have exactly as many columns as the range has cells; a run of another length,
+one written right to left (`G:C`), a single column for a range, a run for a single cell
+and a 2-D range are each an error that names the output (or field) and its cells, since
+pairing a cell with another period's column would compare the wrong numbers. Two
+outputs that read one results column, two input-table fields that read one table column,
+and two input-table entries that set one cell (such as `"prem[3]": "E"` next to
+`"prem": "C:G"`) are errors too. `inputs` has exactly one
 of `table` (a column per `map.json` field) or `selector` (a single cell, e.g.
 `"Control!C4"`, that picks the input set by id; it may be a mapped field's cell too). Only
 input sets the engine reproduced count towards the exercised paths.
@@ -287,7 +408,7 @@ All in the `-o` directory, UTF-8, `\n` line endings, no timestamps.
 | `rows.csv` | With `--variables`: `policy`, `variable`, `period`, `value`, `status`, `reasons`. |
 | `paths.csv` | `policy_id`, `cell`, `family`, `kind`, `ordinal`, `outcome`, `exercised`. The branch or lookup edge each policy took, in the cells that fed its outputs: through the cells its dynamic references landed on for that policy, not the cell an `OFFSET` starts from or where it landed with the stored inputs; `ordinal` tells apart several probes of one kind in one cell; `exercised` is `true` when the trust run took it too. |
 | `trust_report.json` | `formula_cells`, `checked`, `reproduced`, `share`, `failures`, `failure_roots` (the failures where a chain starts, each with `cell`, `kind`, `detail` and `inherited_by`, the number of failing cells downstream of it; most first), `refused_patterns`, `settings` (with `settings.refused`), `held_external_links`, `check_against` (`input_sets`, and `mismatches` with `input_set`, `cell`, `detail`, `stored`, `computed`, `relative_difference`), `probes_unplaced` (probes that could not be placed, for any reason) and `probes_over_cap` (those left out only because `--probe-cap` was reached). |
-| `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, and per map field (`inputs`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it). |
+| `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, per map field (`inputs`, one entry per cell of a range field, such as `prem[1]`, with its `vector` and `period`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it), and per range field (`vectors`) its `range`, `period_start`, number of `periods`, `cells` and `blank` opt-in. |
 
 `marinade values` writes `rows.csv` and `run.json` (variables only). Its rows carry status
 `stored`, and the policy is `stored`, or the stored value of the id field (`id_field`,
@@ -409,7 +530,8 @@ Details worth knowing:
 
 `silently_wrong` (engine value differs from Excel's, no error), `engine_error`,
 `macro_function`, `unsupported_function`, `no_stored_value`, `refused_pattern`,
-`check_against_mismatch` and `input_outside_allowed_values` give `refused`.
+`check_against_mismatch`, `input_outside_allowed_values` and `input_date_unsupported`
+give `refused`.
 `near_rounding_flip`, `near_comparison` and `not_checked_value` give `uncertain`.
 `unexercised_branch`, `unexercised_lookup_edge` and `not_checked_path` give
 `unverified_path`. `external_link_held` is informational and leaves the status `ok`.

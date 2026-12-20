@@ -7,6 +7,72 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Added
+- **`marinade calc` takes vector inputs and checks vector outputs (#79).** A
+  `map.json` field can be a range, written as in `vars.json`:
+  `"prem": {"range": "Inputs!B3:B7", "period_start": 1}`, with one `policies.csv`
+  column per period (`prem[1]` .. `prem[5]`). The range becomes one input per cell,
+  so every cell is reset between input sets, checked against its dropdown list,
+  moved for the probes and scanned for input-dependent lookups like any one-cell
+  field. Setting only the first cell would leave the other periods at their stored
+  values, which the trust run reproduces: a wrong number with status `ok`. So each of
+  these is refused, naming the field and the cell: a 2-D range or one over several
+  sheets, a missing or an extra period column, a cell holding a formula or in an
+  array formula's range, a cell no formula reads (a range one row off), a cell
+  another field sets, and a blank value. A field opts in to blanks with
+  `"blank": "stored"` (keep the workbook's value), recorded in `run.json`, which
+  also gains `vectors` and per-cell `inputs` entries. Clearing a blank cell is not
+  supported yet, because the engine reads an empty date cell differently from
+  Excel, so `"blank": "clear"` is refused when the map is loaded. In
+  `check.json`, a range output takes a left-to-right run of as many results
+  columns (`"Proj!C3:C7": "C:G"`), and so does a range field in `inputs.table`.
+  An input mapped inside a merged cell, other than at its top-left cell, is now
+  refused too, for one-cell fields as well: Excel holds a merge's value only there;
+  for a range over merged cells the error suggests a name over the merges' top-left
+  cells. Also refused: a whole column or row as a range field, a period column that
+  differs from its field's name only in case, two `check.json` outputs on one results
+  column, and two input-table fields on one table column or one cell. A cell of a
+  range field that no formula reads says the range may be shifted.
+- **`policies.csv` refuses a row that stops before the header's last named column.**
+  It would leave every later column blank, even where a blank is allowed.
+
+### Fixed
+- **`marinade calc` converts a policy value by the cell's number format.** It
+  decided by the value the cell held, so `200` set over a placeholder `-` stayed
+  text and dropped out of `SUM` and `COUNT` with status `ok`, and `200` set into an
+  empty cell formatted Text became a number. Calc now reads each input cell's
+  number format from the workbook: a cell formatted Text keeps the value as text,
+  and any other cell reads a plain number, an ISO date or `TRUE`/`FALSE` as that
+  value, and anything else as text. A number cell no longer refuses other text; it
+  keeps it as text. Inputs are the cell's *value*, not typing: a cell formatted as a
+  percentage takes `0.05` for 5% (write `0.05`, not `5`), and numbers keep Python
+  float precision (no 15-digit truncation).
+- **`marinade calc` refuses a date before 1 March 1900 set into a cell a date function
+  reads.** On serial 0 the engine gives `#NUM!` for `DATEDIF` and `EDATE` where
+  Excel computes, and serials 1 to 60 are a day off the
+  calendar in Excel's 1900 date system; such a value came back with status `ok`. A
+  policy that sets a number below 61 into a cell a formula passes directly as a date
+  argument is now refused, for the outputs that formula feeds, with
+  `input_date_unsupported` naming the cell and the value. A date that reaches a date
+  function through another formula is not checked. An ISO date before 1900-03-01
+  set into a cell formatted Text is refused by name too, as in any other cell: a
+  date function reads that text as a date in the same leap-year region. And any
+  value calc sets as text (in a Text cell, or a General cell value that stays text)
+  that is not a plain number is refused by name when the engine reads it as a date
+  before 1 March 1900: calc asks the engine, evaluating `=DATEVALUE(A1)` and `=A1+0`
+  with the text in a scratch cell, rather than matching date shapes. It refuses the
+  value when `DATEVALUE` gives a number below 61, or when the text is not
+  number-like and `A1+0` gives a whole number below 61. Number-like text (a number
+  once currency symbols, `%`, thousands commas, white space and one sign or
+  surrounding parentheses are removed, such as `-$1,000.00` or `5%`) never goes
+  through the `A1+0` check, and `12:00` (0.5) is kept. Before, text the engine read
+  as an early date gave wrong numbers with status `ok` (`+1/15/1900`: DATEDIF 44984
+  where Excel gives 44985; `Dec-31-1899`: DATEDIF 44999 where Excel gives
+  `#VALUE!`). Other text is left as it was. Known gap: text Excel reads as a date
+  but the engine does not (`Jan 1900`) is not refused and stays text. A midnight
+  time held as text (`0:00`, `12:00 AM`) reads as serial 0 and is refused with a
+  message that says so.
+
 ## [0.8.5] - 2026-12-20
 
 Two fixes to the experimental `marinade calc`, so date labels built by formulas and

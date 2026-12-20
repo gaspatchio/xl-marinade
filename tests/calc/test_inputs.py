@@ -157,33 +157,49 @@ def test_a_map_field_on_the_selector_cell_is_accepted(make_book: Book, tmp_path:
 # Hand values: Excel 1900 date system, where 1900-01-01 is serial 1 and the calendar
 # gains a 29 February 1900, so 1900-03-01 is serial 61 and 2024-06-30 is 45473
 # (2024-06-30 - 1899-12-30 = 45473 days). Typing ``TRUE`` into a cell makes a boolean.
+#
+# Excel reads typing by the cell's number format, not by the value it holds: a cell
+# formatted Text keeps the entry as written, and any other cell reads it as a General
+# cell does (``coerce_input``'s second argument is "formatted Text").
 
-_EMPTY, _NUMBER = None, 1.0
+_GENERAL, _TEXT = False, True
 
 
 @pytest.mark.parametrize(
     ("raw", "stored", "want"),
     [
-        ("2024-06-30", _EMPTY, 45473.0),
-        ("1900-03-01", _EMPTY, 61.0),
-        ("1900-03-01", _NUMBER, 61.0),
-        ("TRUE", _EMPTY, True),
-        ("true", _EMPTY, True),
-        ("False", _EMPTY, False),
-        ("40", _EMPTY, 40.0),
-        (" 0042 ", _EMPTY, 42.0),
-        ("4e1", _EMPTY, 40.0),
-        ("-1.5", _EMPTY, -1.5),
-        (".5", _EMPTY, 0.5),
-        ("1e3", _NUMBER, 1000.0),
-        ("-0", _NUMBER, 0.0),
-        ("abc", _EMPTY, "abc"),
-        ("1_000", _EMPTY, "1_000"),  # Excel keeps it as text
-        ("A5%", _EMPTY, "A5%"),
-        ("5%", "code", "5%"),  # a text cell takes text as written
+        ("2024-06-30", _GENERAL, 45473.0),
+        ("1900-03-01", _GENERAL, 61.0),
+        ("1900-03-01", _GENERAL, 61.0),
+        ("TRUE", _GENERAL, True),
+        ("true", _GENERAL, True),
+        ("False", _GENERAL, False),
+        ("40", _GENERAL, 40.0),
+        (" 0042 ", _GENERAL, 42.0),
+        ("4e1", _GENERAL, 40.0),
+        ("-1.5", _GENERAL, -1.5),
+        (".5", _GENERAL, 0.5),
+        ("1e3", _GENERAL, 1000.0),
+        ("-0", _GENERAL, 0.0),
+        ("abc", _GENERAL, "abc"),
+        ("1_000", _GENERAL, "1_000"),  # Excel keeps it as text
+        ("A5%", _GENERAL, "A5%"),
+        ("5%", _TEXT, "5%"),  # a Text-formatted cell takes text as written
+        ("A5%", _TEXT, "A5%"),
+        (" 007 ", _TEXT, " 007 "),
+        ("1900-03-01", _TEXT, "1900-03-01"),  # serial 61 on: kept as text
+        ("3/1/1900", _TEXT, "3/1/1900"),
+        ("Mar 1900", _TEXT, "Mar 1900"),
+        ("1/15/00", _TEXT, "1/15/00"),  # a two-digit year is 2000 or later
+        ("2/30/1900", _TEXT, "2/30/1900"),  # no such date: text to Excel too
+        ("007", _GENERAL, 7.0),  # a General cell reads it as a number
+        ("TRUE", _GENERAL, True),
+        ("1_000", _GENERAL, "1_000"),  # any cell not formatted Text keeps it as text
+        ("inf", _GENERAL, "inf"),
+        ("nan", _GENERAL, "nan"),
     ],
 )
-def test_coerce_input_accepts(raw: str, stored: float | str | None, want: object) -> None:
+def test_coerce_input_accepts(raw: str, stored: bool, want: object) -> None:
     from xl_marinade.calc.run import coerce_input
 
     got = coerce_input(raw, stored)
@@ -196,47 +212,47 @@ def test_coerce_input_accepts(raw: str, stored: float | str | None, want: object
     ("raw", "stored", "named"),
     [
         # Locale-dependent spellings (D3): refused by name rather than guessed.
-        ("5%", _EMPTY, "percent"),
-        ("1,000", _EMPTY, "comma"),
-        ("1,5", _EMPTY, "comma"),
-        ("$100", _EMPTY, "currency"),
-        ("€5", _EMPTY, "currency"),
-        ("(100)", _EMPTY, "parentheses"),
-        ("5%", _NUMBER, "percent"),
-        ("1,000", _NUMBER, "comma"),
-        ("٤٠", _EMPTY, "digits other than 0-9"),
-        ("１２３", _NUMBER, "digits other than 0-9"),
-        ("30/06/2024", _EMPTY, "YYYY-MM-DD"),
-        ("30/06/2024", _NUMBER, "YYYY-MM-DD"),
-        ("1/2", _EMPTY, "YYYY-MM-DD"),  # Excel (en-US) makes it 2 January
-        ("1 1/2", _EMPTY, "fraction"),  # Excel makes it 1.5
-        ("4 000", _EMPTY, "separators"),
-        ("1.234.567", _EMPTY, "thousands"),  # de-DE reads 1234567
-        ("1.234.567,5", _NUMBER, "thousands"),
-        ("2024-06-30 12:00:00", _NUMBER, "time"),
-        ("2024-06-30T12:00", _EMPTY, "time"),
-        ("12:30", _NUMBER, "time"),
-        ("#N/A", _EMPTY, "error value"),
-        ("#n/a", _NUMBER, "error value"),
-        # Outside Excel's number grammar or range.
-        ("1_000", _NUMBER, "not a number"),
-        ("1e-400", _EMPTY, "smallest"),
-        ("1e-400", _NUMBER, "smallest"),
-        ("1e-310", _NUMBER, "smallest"),
-        ("1e400", _NUMBER, "largest"),
-        ("1e308", _EMPTY, "largest"),
-        ("inf", _NUMBER, "not a number"),
-        ("nan", _NUMBER, "not a number"),
+        ("5%", _GENERAL, "percent"),
+        ("1,000", _GENERAL, "comma"),
+        ("1,5", _GENERAL, "comma"),
+        ("$100", _GENERAL, "currency"),
+        ("€5", _GENERAL, "currency"),
+        ("(100)", _GENERAL, "parentheses"),
+        ("5%", _GENERAL, "percent"),
+        ("1,000", _GENERAL, "comma"),
+        ("٤٠", _GENERAL, "digits other than 0-9"),
+        ("１２３", _GENERAL, "digits other than 0-9"),
+        ("30/06/2024", _GENERAL, "YYYY-MM-DD"),
+        ("30/06/2024", _GENERAL, "YYYY-MM-DD"),
+        ("1/2", _GENERAL, "YYYY-MM-DD"),  # Excel (en-US) makes it 2 January
+        ("1 1/2", _GENERAL, "fraction"),  # Excel makes it 1.5
+        ("4 000", _GENERAL, "separators"),
+        ("1.234.567", _GENERAL, "thousands"),  # de-DE reads 1234567
+        ("1.234.567,5", _GENERAL, "thousands"),
+        ("2024-06-30 12:00:00", _GENERAL, "time"),
+        ("2024-06-30T12:00", _GENERAL, "time"),
+        ("12:30", _GENERAL, "time"),
+        ("#N/A", _GENERAL, "error value"),
+        ("#n/a", _GENERAL, "error value"),
+        # Outside Excel's range.
+        ("1e-400", _GENERAL, "smallest"),
+        ("1e-400", _GENERAL, "smallest"),
+        ("1e-310", _GENERAL, "smallest"),
+        ("1e400", _GENERAL, "largest"),
+        ("1e308", _GENERAL, "largest"),
         # ISO dates in Excel's 1900 leap-year region (D4).
-        ("1900-01-01", _EMPTY, "1900-03-01"),
-        ("1900-01-01", _NUMBER, "1900-03-01"),
-        ("1900-02-28", _NUMBER, "1900-03-01"),
-        ("1900-02-29", _NUMBER, "1900-03-01"),
-        ("1899-12-31", _EMPTY, "1900-03-01"),
-        ("2023-02-30", _NUMBER, "not a valid date"),
+        ("1900-01-01", _GENERAL, "1900-03-01"),
+        ("1900-01-01", _GENERAL, "1900-03-01"),
+        ("1900-02-28", _GENERAL, "1900-03-01"),
+        ("1900-02-29", _GENERAL, "1900-03-01"),
+        ("1899-12-31", _GENERAL, "1900-03-01"),
+        ("1900-02-29", _TEXT, "1900-03-01"),  # a date function reads the text as a date
+        ("'1900-01-15", _TEXT, "1900-03-01"),
+        ("1/3/1900", _TEXT, "1900-03-01"),  # the engine reads it as 3 January 1900
+        ("2023-02-30", _GENERAL, "not a valid date"),
     ],
 )
-def test_coerce_input_refuses_by_name(raw: str, stored: float | None, named: str) -> None:
+def test_coerce_input_refuses_by_name(raw: str, stored: bool, named: str) -> None:
     from xl_marinade.calc.run import coerce_input
 
     with pytest.raises(CalcInputError, match=named):
@@ -746,17 +762,14 @@ def test_a_dynamic_reference_with_a_literal_sheet_exempts_only_that_sheet(
 def test_digit_text_no_locale_reads_as_a_date_stays_text_on_an_empty_target(raw: str) -> None:
     from xl_marinade.calc.run import coerce_input
 
-    assert coerce_input(raw, _EMPTY) == raw
+    assert coerce_input(raw, _GENERAL) == raw
 
 
 @pytest.mark.parametrize("raw", ["123-45-6789", "1234-5678"])
-def test_digit_text_no_locale_reads_as_a_date_is_not_a_number_on_a_number_target(
-    raw: str,
-) -> None:
+def test_digit_text_no_locale_reads_as_a_date_stays_text_on_a_text_target(raw: str) -> None:
     from xl_marinade.calc.run import coerce_input
 
-    with pytest.raises(CalcInputError, match="not a number"):
-        coerce_input(raw, _NUMBER)
+    assert coerce_input(raw, _TEXT) == raw
 
 
 @pytest.mark.parametrize(
@@ -784,20 +797,20 @@ def test_digit_text_no_locale_reads_as_a_date_is_not_a_number_on_a_number_target
 def test_spellings_some_locale_reads_as_a_date_are_refused(raw: str) -> None:
     from xl_marinade.calc.run import coerce_input
 
-    for stored in (_EMPTY, _NUMBER):
-        with pytest.raises(CalcInputError, match="date"):
-            coerce_input(raw, stored)
+    with pytest.raises(CalcInputError, match="date"):
+        coerce_input(raw, _GENERAL)
+    assert coerce_input(raw, _TEXT) == raw  # a Text-formatted cell keeps it
 
 
 @pytest.mark.parametrize("raw", ["June", "Mayday", "May the 4th be", "Jan Smith", "Mar-A"])
 def test_month_words_that_are_not_dates_stay_text(raw: str) -> None:
     from xl_marinade.calc.run import coerce_input
 
-    assert coerce_input(raw, _EMPTY) == raw
+    assert coerce_input(raw, _GENERAL) == raw
 
 
-@pytest.mark.parametrize("stored", [_EMPTY, _NUMBER])
-def test_a_leading_apostrophe_is_refused_by_name(stored: float | None) -> None:
+@pytest.mark.parametrize("stored", [_GENERAL])
+def test_a_leading_apostrophe_is_refused_by_name(stored: bool) -> None:
     # Excel takes '123 as the text 123 (the apostrophe is not kept); calc would keep it.
     from xl_marinade.calc.run import coerce_input
 
@@ -809,9 +822,9 @@ def test_a_leading_apostrophe_is_dropped_on_a_text_target() -> None:
     # Excel's entry prefix: '123 typed into a cell holds the text 123.
     from xl_marinade.calc.run import coerce_input
 
-    assert coerce_input("'123", "x") == "123"
-    assert coerce_input("''x", "x") == "'x"  # only the one prefix
-    assert coerce_input("a'b", "x") == "a'b"
+    assert coerce_input("'123", _TEXT) == "123"
+    assert coerce_input("''x", _TEXT) == "'x"  # only the one prefix
+    assert coerce_input("a'b", _TEXT) == "a'b"
 
 
 @pytest.mark.parametrize("raw", ["3:2", "3:02", "12:5:7"])
@@ -820,14 +833,14 @@ def test_times_with_single_digit_minutes_are_refused(raw: str) -> None:
     from xl_marinade.calc.run import coerce_input
 
     with pytest.raises(CalcInputError, match="time"):
-        coerce_input(raw, _EMPTY)
+        coerce_input(raw, _GENERAL)
 
 
 @pytest.mark.parametrize("raw", ["inf", "nan", "Infinity"])
 def test_inf_and_nan_stay_text_on_an_empty_target(raw: str) -> None:
     from xl_marinade.calc.run import coerce_input
 
-    assert coerce_input(raw, _EMPTY) == raw
+    assert coerce_input(raw, _GENERAL) == raw
 
 
 def test_ids_written_into_a_blank_display_cell_pass(make_book: Book, tmp_path: Path) -> None:

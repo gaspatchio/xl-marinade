@@ -203,11 +203,19 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
 
 - **Files in.** `policies.csv` (id column + one column per field), `map.json`
   (`{"id_field": "policy", "fields": {"age": "Inputs!C3"}}`; targets must be
-  single constant cells: map one field per cell for a vector), `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
+  single constant cells, or a vector as a range field
+  `{"prem": {"range": "Inputs!B3:B7", "period_start": 1}}` with one policies
+  column per period, `prem[1]`..`prem[5]`; every cell is set and checked as a
+  one-cell field, and a missing/extra period column, a 2-D or whole-column
+  range, a formula, unread or merged cell (map a name over the merges' top-left
+  cells instead), a short CSV row, or a blank without
+  `"blank": "stored"` is refused; `"blank": "clear"` is not supported),
+  `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
   or `{"npv": {"cell": "Summary!B4"}}`). **`period_start` is required on every
   range, no default; periods count from it.** `check.json` names stored results
-  for other input sets (results sheet + id column + output-to-column map, and an
-  input `table` or a `selector` cell) so the trust run covers more paths.
+  for other input sets (results sheet + id column + output-to-column map, a
+  range output taking a left-to-right column run such as `"Proj!C3:C7": "C:G"`,
+  and an input `table` or a `selector` cell) so the trust run covers more paths.
   Targets are cells, ranges or defined names, in any case; a sheet's own
   (sheet-scoped) name is written `'Sheet'!Name`, and a bare name that a sheet
   also defines is refused as ambiguous. A whole column (`Calc!B:B`) covers the
@@ -215,12 +223,25 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   constant) is an error. Every cell of an array formula's range (legacy or
   dynamic/spill) is a formula cell: compared in the trust run, carrying the
   formula's status, and an error as a map or selector target.
-- **Input values follow Excel's entry rules.** A number cell takes a plain
-  decimal or an ISO date (its serial); an empty cell also takes `TRUE`/`FALSE`
-  as a boolean and keeps other text as text. Locale-dependent spellings (`5%`,
+- **Input values are converted by the cell's number format.** A cell
+  formatted Text keeps the value as text; any other cell reads a plain number,
+  an ISO date or `TRUE`/`FALSE` as that value, and anything else as text
+  (`200` over a `-` placeholder is a number). Inputs are the cell's *value*,
+  not typing: a cell formatted as a percentage takes `0.05` for 5% (write
+  `0.05`, not `5`), and numbers keep Python float precision (no 15-digit
+  truncation). A number below 61 set into a cell a date function
+  reads directly is refused for that policy (`input_date_unsupported`).
+  Locale-dependent spellings (`5%`,
   `1,000`, `$100`, `30/06/2024`, `30-Jun-2024`, times), a leading apostrophe,
   error values, numbers outside Excel's range and ISO dates before 1900-03-01
-  are errors naming the policy and field; ids like `123-45-6789` stay text.
+  (in a Text cell too) are errors naming the policy and field; so is any value
+  set as text that is not a plain number when the engine reads it as a date
+  before 1 March 1900 (calc evaluates `=DATEVALUE(A1)`, refused below 61, and
+  `=A1+0`, refused when a whole number below 61; no shape list). Number-like
+  text, such as `-$1,000.00` or `5%`, skips the `=A1+0` check and is kept. A
+  midnight time held as text (`0:00`, `12:00 AM`) reads as serial 0 and is
+  refused. Text Excel reads as a date but the engine does not (`Jan 1900`) is
+  not refused. Ids like `123-45-6789` stay text.
   Also errors: a CSV row wider than its header (or a value under an unnamed
   column), a repeated JSON key, two fields
   (or two check outputs) on one cell, and a field no formula can read (the id

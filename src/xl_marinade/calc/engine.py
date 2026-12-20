@@ -6,6 +6,7 @@ import os
 import sys
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,47 @@ def _bare_calls(ironcalc: Any, names: list[str]) -> set[str]:
     model.evaluate()
     lacking.update(name for row, name in placed if str(model.get_cell_value(0, row, 1)) in _LACKING)
     return lacking
+
+
+_TEXT_READS = ("=A1+0", "=DATEVALUE(A1)")
+"""How a formula reads text as a number: arithmetic, and a date function."""
+_text_reader: Any = None
+"""The scratch model :func:`text_number_reads` reuses; created on first use."""
+
+
+@lru_cache(maxsize=65_536)
+def text_number_reads(text: str) -> tuple[float | None, ...]:
+    """The numbers the engine reads from the text ``text`` held in a cell: ``=A1+0``
+    and ``=DATEVALUE(A1)``, in that order, None where the formula gives an error.
+
+    One scratch model is reused, and each text is asked once (cached).
+
+    Raises:
+        CalcUnavailable: if ``ironcalc`` is not importable.
+        CalcError: if the engine crashes reading the text.
+    """
+    global _text_reader
+    ironcalc = _import_ironcalc()
+    version = str(getattr(ironcalc, "__version__", "unknown"))
+    try:
+        if _text_reader is None:
+            model = ironcalc.create("text", _LOCALE, _TIMEZONE, _LANGUAGE)
+            for col, formula in enumerate(_TEXT_READS, 2):
+                model.update_cell_with_formula(0, 1, col, formula)
+            _text_reader = model
+        _text_reader.update_cell_with_text(0, 1, 1, text)
+        _text_reader.evaluate()
+        reads: list[float | None] = []
+        for col in range(2, 2 + len(_TEXT_READS)):
+            got = _text_reader.get_cell_value(0, 1, col)
+            number = isinstance(got, int | float) and not isinstance(got, bool)
+            reads.append(float(got) if number else None)
+    except BaseException as exc:
+        if not _is_panic(exc):
+            raise
+        _text_reader = None
+        raise _crash(exc, version, f"reading the text {text!r}") from exc
+    return tuple(reads)
 
 
 class Engine:

@@ -216,6 +216,8 @@ class WorkbookGraph:
         # Array formulas: anchor -> its range, and each other cell of a range -> anchor.
         self._arrays: dict[CellRef, ArrayRange] = {}
         self._member_anchor: dict[CellRef, CellRef] = {}
+        # Merged cells per sheet: (top-left, bottom-right).
+        self._merges: dict[str, list[tuple[CellRef, CellRef]]] = defaultdict(list)
         # Dynamic arrays per sheet: their spill can grow past the stored range.
         self._spills: dict[str, list[ArrayRange]] = defaultdict(list)
         # Cells holding a dynamic reference -> what they read besides where it lands:
@@ -535,6 +537,32 @@ class WorkbookGraph:
             for r, c in self._cells_by_sheet.get(sheet, [])
             if (ref := CellRef(sheet, r, c)) in self._formula
         ]
+
+    def whole_target(self, target: str) -> bool:
+        """True when ``target`` is a whole column or row (``Calc!B:B``, ``Calc!3:3``) or a
+        workbook name over one."""
+        text = target.strip()
+        if _parse_rect(text) is None and _parse_whole(text) is not None:
+            return True
+        found = self.lookup_name(text, None)
+        return found is not None and found.whole
+
+    def add_merges(self, merges: Iterable[tuple[CellRef, CellRef]]) -> None:
+        """Record merged cells as (top-left, bottom-right); the IR has no merges."""
+        for top_left, bottom_right in merges:
+            self._merges[top_left.sheet].append((top_left, bottom_right))
+
+    def merge_of(self, cell: CellRef) -> tuple[CellRef, CellRef] | None:
+        """The merge (top-left, bottom-right) that holds ``cell`` other than at its
+        top-left cell, where Excel keeps the merge's value; None for any other cell."""
+        for top_left, bottom_right in self._merges.get(cell.sheet, ()):
+            if cell == top_left:
+                return None
+            if top_left.row <= cell.row <= bottom_right.row and (
+                top_left.col <= cell.col <= bottom_right.col
+            ):
+                return top_left, bottom_right
+        return None
 
     def array_anchor(self, cell: CellRef) -> CellRef | None:
         """The anchor of the array formula whose range holds ``cell`` (not itself the
