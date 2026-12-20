@@ -1125,7 +1125,7 @@ def calc(req: CalcRequest) -> CalcResult:
             req.workbook,
             work / "engine.xlsx",
             as_of=req.as_of,
-            date_text=date_text_swaps(graph, inputs=moving_early),
+            date_text=date_text_swaps(graph, inputs=moving_early, fixed=fixed),
         )
         for cell, swaps in prepared.date_text.items():
             graph.set_formula(cell, replace_date_args(graph.formula(cell) or "", swaps))

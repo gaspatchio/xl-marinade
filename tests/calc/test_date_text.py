@@ -392,3 +392,175 @@ def test_a_call_whose_error_could_be_hidden_is_not_rewritten(
         "id,x\n1,2023\n",
     )
     assert got["B1"]["value"] in ("0.0", "0", "FALSE"), got["B1"]
+
+
+# -- Shapes: array formulas, text built by a formula, copied-down formulas -------------
+
+# A label built from a month name and a year, and a row of period headings: the sum
+# picks the amount under the label's year (20). No input reaches it; I5 adds the
+# input downstream, so with the stored x = 4, I5 is 24.
+_PICK = "SUM(IF(IFERROR(INT(LEFT($B$1:$D$1,4)),0)=YEAR(Labels!$C$4),$B3:$D3,0))"
+_PICKED = {"H5": F("=" + _PICK, 20), "I5": F("=H5+Inputs!B1", 24)}
+
+
+def _shape_book(
+    make_book: Book,
+    calc_cells: dict[str, object],
+    *,
+    b12: object = None,
+    review: dict[str, object] | None = None,
+    names: dict[str, str] | None = None,
+    inputs: dict[str, object] | None = None,
+) -> Path:
+    return make_book(
+        "shape",
+        {
+            "Inputs": {"A1": "x", "B1": 4, **(inputs or {})},
+            "Labels": {
+                "C2": "December",
+                "C3": 2023,
+                "C4": F('=$C$2&" "&$C$3', "December 2023") if b12 is None else b12,
+                **(review or {}),
+            },
+            "Calc": {
+                "B1": "2022 total",
+                "C1": "2023 total",
+                "D1": "2024 total",
+                "B3": 10,
+                "C3": 20,
+                "D3": 30,
+                **calc_cells,
+            },
+        },
+        names=names,
+    )
+
+
+def _as_array(book: Path, cells: list[str]) -> Path:
+    """Make each listed Calc cell a one-cell array (CSE) formula."""
+
+    def edit(xml: str) -> str:
+        for a1 in cells:
+            new = re.sub(rf'(<c r="{a1}"[^>]*>)<f>', rf'\1<f t="array" ref="{a1}">', xml, count=1)
+            assert new != xml, a1
+            xml = new
+        return xml
+
+    return patch_book(book, book.with_name("array.xlsx"), edit={"xl/worksheets/sheet3.xml": edit})
+
+
+def _as_shared(book: Path, master: str, children: list[str]) -> Path:
+    """Store the Calc cells as one shared (copied-down) formula, as Excel writes it."""
+    span = f"{master}:{children[-1]}"
+
+    def edit(xml: str) -> str:
+        new = re.sub(
+            rf'(<c r="{master}"[^>]*>)<f>', rf'\1<f t="shared" ref="{span}" si="0">', xml, count=1
+        )
+        assert new != xml, master
+        for a1 in children:
+            nxt = re.sub(
+                rf'(<c r="{a1}"[^>]*>)<f>[^<]*</f>', r'\1<f t="shared" si="0"/>', new, count=1
+            )
+            assert nxt != new, a1
+            new = nxt
+        return new
+
+    return patch_book(book, book.with_name("shared.xlsx"), edit={"xl/worksheets/sheet3.xml": edit})
+
+
+def _shape_run(
+    tmp_path: Path, book: Path, outputs: list[str], policies: str = "id,x\n1,9\n", **kw: object
+) -> dict[str, dict[str, str]]:
+    imap: dict[str, object] = {"id_field": "id", "fields": {"x": "Inputs!B1", **kw}}
+    got = _results(calc(_req(tmp_path, book, policies, outputs=outputs, imap=imap)))
+    return {out.split("!")[1]: row for (_, out), row in got.items()}
+
+
+def test_an_array_formula_reads_date_text_built_by_a_formula(
+    make_book: Book, tmp_path: Path
+) -> None:
+    book = _as_array(_shape_book(make_book, _PICKED), ["H5"])
+    got = _shape_run(tmp_path, book, ["Calc!H5", "Calc!I5"])
+    # x = 9: the 2023 amount, 20, + 9.
+    assert (got["H5"]["status"], float(got["H5"]["value"])) == ("ok", 20.0), got["H5"]
+    assert (got["I5"]["status"], float(got["I5"]["value"])) == ("ok", 29.0), got["I5"]
+
+
+def test_an_array_formula_reads_typed_date_text(make_book: Book, tmp_path: Path) -> None:
+    book = _as_array(_shape_book(make_book, _PICKED, b12="December 2023"), ["H5"])
+    got = _shape_run(tmp_path, book, ["Calc!H5", "Calc!I5"])
+    assert (got["I5"]["status"], float(got["I5"]["value"])) == ("ok", 29.0), got["I5"]
+
+
+def test_copied_down_formulas_read_date_text_built_by_a_formula(
+    make_book: Book, tmp_path: Path
+) -> None:
+    cells = {
+        "H5": F("=YEAR(Labels!$C$4)+Inputs!$B$1", 2027),
+        "H6": F("=YEAR(Labels!$C$4)+Inputs!$B$1", 2027),
+        "H7": F("=YEAR(Labels!$C$4)+Inputs!$B$1", 2027),
+    }
+    book = _as_shared(_shape_book(make_book, cells), "H5", ["H6", "H7"])
+    got = _shape_run(tmp_path, book, ["Calc!H5", "Calc!H6", "Calc!H7"])
+    for a1 in ("H5", "H6", "H7"):
+        assert (got[a1]["status"], float(got[a1]["value"])) == ("ok", 2032.0), (a1, got[a1])
+
+
+def test_copied_down_formulas_with_a_relative_date_reference_are_not_rewritten(
+    make_book: Book, tmp_path: Path
+) -> None:
+    """Each cell reads its own row's text; the master's text shifts for the others."""
+    cells = {
+        "G5": "December 2023",
+        "G6": "December 2023",
+        "H5": F("=YEAR(G5)+Inputs!B1", 2027),
+        "H6": F("=YEAR(G6)+Inputs!B1", 2027),
+    }
+    book = _as_shared(_shape_book(make_book, cells), "H5", ["H6"])
+    got = _shape_run(tmp_path, book, ["Calc!H5", "Calc!H6"])
+    for a1 in ("H5", "H6"):
+        assert got[a1]["status"] == "refused", (a1, got[a1])
+
+
+def test_date_text_built_from_an_input_is_not_read_as_the_stored_date(
+    make_book: Book, tmp_path: Path
+) -> None:
+    """The label's year is a policy input: the stored "December 2023" is not this
+    policy's label, so the call must not be fixed to 2023."""
+    book = _shape_book(
+        make_book,
+        {"H5": F("=YEAR(Labels!$C$4)+Inputs!B1", 2027)},
+        b12=F('=$C$2&" "&Inputs!C1', "December 2023"),
+        inputs={"C1": 2023},
+    )
+    got = _shape_run(tmp_path, book, ["Calc!H5"], "id,x,y\n1,9,2030\n", y="Inputs!C1")
+    row = got["H5"]
+    # Correct: 2030 + 9. Never 2023 + 9 = 2032 marked ok.
+    assert not (row["status"] == "ok" and float(row["value"]) != 2039.0), row
+    assert not (row["status"] == "ok" and float(row["value"]) == 2032.0), row
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        F('=TEXT(TODAY(),"mmmm yyyy")', "December 2023"),
+        F('=INDIRECT("Labels!C5")', "December 2023"),
+        F("=Label", "December 2023"),
+    ],
+    ids=["volatile", "dynamic", "formula-name"],
+)
+def test_date_text_built_by_a_formula_that_may_change_is_not_read(
+    make_book: Book, tmp_path: Path, label: F
+) -> None:
+    """TODAY moves with --as-of, INDIRECT hides what it reads, and a name holding a
+    formula is not a cell edge: none is known to give the stored text every run."""
+    book = _shape_book(
+        make_book,
+        {"H5": F("=YEAR(Labels!$C$4)+Inputs!B1", 2027)},
+        b12=label,
+        review={"C5": "December 2023"},
+        names={"Label": '"December "&2023'},
+    )
+    got = _shape_run(tmp_path, book, ["Calc!H5"])
+    assert got["H5"]["status"] == "refused", got["H5"]
