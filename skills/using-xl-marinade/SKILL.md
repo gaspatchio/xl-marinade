@@ -233,7 +233,8 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   Locale-dependent spellings (`5%`,
   `1,000`, `$100`, `30/06/2024`, `30-Jun-2024`, times), a leading apostrophe,
   error values, numbers outside Excel's range and ISO dates before 1900-03-01
-  (in a Text cell too) are errors naming the policy and field; ids like `123-45-6789` stay text.
+  (in a Text cell, any date shape such as `1/15/1900` or `15-Jan-1900` read as a
+  date before 1 March 1900 too) are errors naming the policy and field; ids like `123-45-6789` stay text.
   Also errors: a CSV row wider than its header (or a value under an unnamed
   column), a repeated JSON key, two fields
   (or two check outputs) on one cell, and a field no formula can read (the id

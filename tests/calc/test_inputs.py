@@ -187,6 +187,10 @@ _GENERAL, _TEXT = False, True
         ("5%", _TEXT, "5%"),  # a Text-formatted cell takes text as written
         (" 007 ", _TEXT, " 007 "),
         ("1900-03-01", _TEXT, "1900-03-01"),  # serial 61 on: kept as text
+        ("3/1/1900", _TEXT, "3/1/1900"),
+        ("Mar 1900", _TEXT, "Mar 1900"),
+        ("1/15/00", _TEXT, "1/15/00"),  # a two-digit year is 2000 or later
+        ("2/30/1900", _TEXT, "2/30/1900"),  # no such date: text to Excel too
         ("007", _GENERAL, 7.0),  # a General cell reads it as a number
         ("TRUE", _GENERAL, True),
         ("1_000", _GENERAL, "1_000"),  # any cell not formatted Text keeps it as text
@@ -243,6 +247,12 @@ def test_coerce_input_accepts(raw: str, stored: bool, want: object) -> None:
         ("1899-12-31", _GENERAL, "1900-03-01"),
         ("1900-02-29", _TEXT, "1900-03-01"),  # a date function reads the text as a date
         ("'1900-01-15", _TEXT, "1900-03-01"),
+        ("Jan 1900", _TEXT, "1900-03-01"),
+        ("January 15, 1900", _TEXT, "1900-03-01"),
+        ("1/1900", _TEXT, "1900-03-01"),
+        ("1900/2", _TEXT, "1900-03-01"),
+        ("15.1.1900", _TEXT, "1900-03-01"),  # day first: 15 cannot be a month
+        ("1/3/1900", _TEXT, "1900-03-01"),  # month first, as the engine reads it
         ("2023-02-30", _GENERAL, "not a valid date"),
     ],
 )

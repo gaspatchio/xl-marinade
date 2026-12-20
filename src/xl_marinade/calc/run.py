@@ -156,6 +156,14 @@ _MONTH_DATE = re.compile(
     rf"(?:[0-9]{{1,4}}[ ./,-]+)?(?:{_MONTHS})\.?(?:[ ./,-]+[0-9]{{1,4}}){{0,2}}",
     re.IGNORECASE,
 )
+_MONTH_NAME = re.compile(rf"(?<![a-z])(?:{_MONTHS})(?![a-z])", re.IGNORECASE)
+_MONTH_NUMBER = {
+    name: n
+    for n, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"),
+        start=1,
+    )
+}
 _FRACTION = re.compile(r"[+-]?(?:[0-9]+ +)?[0-9]+/[0-9]+")  # 1 1/2 is 1.5 in Excel
 _DOT_THOUSANDS = re.compile(r"[+-]?[0-9]{1,3}(?:\.[0-9]{3}){2,}(?:,[0-9]+)?")  # 1.234.567
 _CURRENCY = "$€£¥"
@@ -247,11 +255,10 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
     if text_format:
         # Excel's entry prefix: '123 typed into a cell holds the text 123.
         kept = raw[1:] if raw.startswith("'") else raw
-        # A date function reads an ISO date held as text as that date (DATEVALUE), so
-        # one in the 1900 leap-year region is refused as in any other cell.
-        text = kept.strip(" ")
-        if _ISO_DATE.fullmatch(text) and _before_march_1900(text):
-            raise _early_date(raw)
+        # A date function reads date-shaped text as that date (DATEVALUE), so one in
+        # the 1900 leap-year region is refused as in any other cell.
+        if _early_date_text(kept.strip(" ")):
+            raise _early_date(raw, text_cell=True)
         return kept
     # Excel's entry ignores ordinary spaces around a number, date or boolean, not other
     # white space (a non-breaking space makes the entry text).
@@ -274,13 +281,56 @@ def _before_march_1900(text: str) -> bool:
     return (year, month, day) < (1900, 3, 1)
 
 
-def _early_date(raw: str) -> CalcInputError:
-    """The refusal of an ISO date before 1900-03-01 (D4)."""
+def _early_date_text(text: str) -> bool:
+    """True when ``text`` in a Text cell is a date a date function reads as before
+    1900-03-01: an ISO date, or a date shape :func:`_is_locale_date` recognises read as
+    the engine reads it (month first, day first when the first part cannot be a month,
+    year first when it has four digits). A two-digit year is 1930-2029, never early."""
+    if _ISO_DATE.fullmatch(text):
+        return _before_march_1900(text)
+    if not _is_locale_date(text):
+        return False
+    month_name = _MONTH_NAME.search(text)
+    if month_name is not None:
+        numbers = re.findall(r"[0-9]+", text)
+        named = _MONTH_NUMBER[month_name.group(0)[:3].lower()]
+        days = [int(n) for n in numbers if len(n) <= 2]
+        return "1900" in numbers and _early_month_day(named, days[0] if days else 1)
+    m = _OTHER_DATE.fullmatch(text)
+    if m is None:
+        return False
+    parts = [p for p in m.groups() if p is not None]
+    if len(parts) == 2:
+        a, b = parts
+        year, month = (a, b) if len(a) == 4 else (b, a)
+        return year == "1900" and _early_month_day(int(month), 1)
+    a, b, c = parts
+    if len(a) == 4:
+        year, month, day = a, b, c
+    elif 1 <= int(a) <= 12:
+        year, month, day = c, a, b
+    else:
+        year, month, day = c, b, a
+    return year == "1900" and _early_month_day(int(month), int(day))
+
+
+def _early_month_day(month: int, day: int) -> bool:
+    """True for a day of January or February 1900 (29 February included: Excel has it)."""
+    return (month == 1 and 1 <= day <= 31) or (month == 2 and 1 <= day <= 29)
+
+
+def _early_date(raw: str, text_cell: bool = False) -> CalcInputError:
+    """The refusal of a date before 1900-03-01 (D4). In a Text cell a serial is text a
+    date function reads as a date too, so the advice there is a later date."""
+    advice = (
+        "a date function reads this text as a date; enter a date from 1 March 1900 on"
+        if text_cell
+        else "give the serial number instead"
+    )
     return CalcInputError(
         f"{raw!r} is before 1900-03-01: Excel's 1900 date system counts a "
         "29 February 1900 (the 1900 leap-year error), so its serials before March "
-        "1900 are a day off the calendar, and it has no dates before 1900; give the "
-        "serial number instead"
+        f"1900 are a day off the calendar, and it has no dates before 1900; {advice}"
     )
 
 
