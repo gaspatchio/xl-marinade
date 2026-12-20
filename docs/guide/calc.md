@@ -221,15 +221,13 @@ what is wrong, rather than a guess:
   counts a 29 February 1900 that never was, so its serials before March 1900 are a day
   off the calendar, and it has no dates before 1900. Give the serial number instead.
 - in any cell, a value set as text (in a Text cell, or one a General cell keeps as
-  text) that is not a plain number, when the engine reads it as a number below 61
-  (1 March 1900). Calc asks the engine how it reads the text: it evaluates `=A1+0` and
-  `=DATEVALUE(A1)` with the text in a scratch cell, and refuses the value when either
-  gives a number below 61. It does not keep a list of date shapes. Text the engine
-  gives `#VALUE!` for in both stays as it was. A plain number (`5`, `1899`) is never
-  refused this way. In a Text cell this refuses text that is no date but that the
-  engine reads as a small number too, such as `5%`, `$5` or `12:00`; set such a
-  value into a cell not formatted Text, where it is refused or read by the rules
-  above.
+  text) that is not a plain number, when the engine reads it as a date before 1 March
+  1900. Calc asks the engine how it reads the text: it evaluates `=DATEVALUE(A1)` and
+  `=A1+0` with the text in a scratch cell, and refuses the value when `DATEVALUE`
+  gives a number below 61 or `A1+0` a number below 0. It does not keep a list of date
+  shapes. Other text stays as it was, including text the engine reads only as a small
+  number (`5%`, `$5` or `12:00` in a Text cell). A plain number (`5`, `1899`) is never
+  refused this way.
 
 A number below 61 (1 March 1900) set into a cell that a formula passes directly as a
 date argument (`YEAR(Inputs!B1)`, `DATEDIF(Inputs!B1,Inputs!B2,"d")`, `EDATE`,

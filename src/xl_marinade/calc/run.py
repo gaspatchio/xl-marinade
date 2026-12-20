@@ -234,10 +234,10 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
       as text. So ``200`` set over a placeholder ``-`` is the number 200, and ``5``
       set into a boolean cell is the number 5.
 
-    A value set as text that is not a plain number is refused when the engine reads it
-    as a number below 61 (before 1 March 1900) through ``=A1+0`` or ``=DATEVALUE(A1)``
-    (:func:`_engine_reads_early`), in any cell: the engine is asked, not a list of
-    date shapes.
+    A value set as text that is not a plain number is refused, in any cell, when the
+    engine reads it as a date before 1 March 1900: ``=DATEVALUE(A1)`` below 61 or
+    ``=A1+0`` below 0 (:func:`_engine_reads_early`). The engine is asked, not a list
+    of date shapes.
 
     The result is the cell's value, not what someone would type: Excel's typing rules
     for other formats are not applied (a percentage cell takes ``0.05`` for 5%), and a
@@ -248,7 +248,7 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
             depends on the locale (``5%``, ``1,000``, ``$100``, ``(100)``, digits other
             than 0-9, a date not written ``YYYY-MM-DD``, a time), a leading apostrophe,
             an error value, a number outside Excel's range; on any cell, an ISO
-            date before 1900-03-01 or text the engine reads as a number below 61.
+            date before 1900-03-01 or text the engine reads as a date before then.
     """
     if text_format:
         # Excel's entry prefix: '123 typed into a cell holds the text 123.
@@ -279,12 +279,17 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
 
 
 def _engine_reads_early(text: str) -> bool:
-    """True when a formula reads the text ``text`` held in a cell as a number below 61
-    (1 March 1900): ``=A1+0`` or ``=DATEVALUE(A1)`` in the engine. Excel's serials
-    before then count a 29 February 1900 the engine does not, and Excel has no dates
-    before 1900 where the engine reads some, so such text is refused (D4). The engine
-    is asked, not a list of date shapes."""
-    return any(read is not None and read < _MARCH_1900 for read in text_number_reads(text))
+    """True when the engine reads the text ``text`` held in a cell as a date before
+    1 March 1900: ``=DATEVALUE(A1)`` gives a number below 61, or ``=A1+0`` a number
+    below 0 (``Dec-1-1899`` is -29 there and an error to DATEVALUE). Excel's serials
+    before March 1900 count a 29 February 1900 the engine does not, and Excel has no
+    dates before 1900 where the engine reads some, so such text is refused (D4). The
+    engine is asked, not a list of date shapes; text it reads only as a small number
+    (``5%``, ``$5``, ``12:00``) is no date and is kept."""
+    plus_zero, datevalue = text_number_reads(text)
+    return (datevalue is not None and datevalue < _MARCH_1900) or (
+        plus_zero is not None and plus_zero < 0
+    )
 
 
 def _before_march_1900(text: str) -> bool:

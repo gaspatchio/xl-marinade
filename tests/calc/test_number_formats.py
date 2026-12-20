@@ -208,10 +208,12 @@ _GENERAL_ADVICE = r"give the serial number instead"
     "raw",
     [
         # Each gave a wrong number with status ok when only regex-matched shapes were
-        # refused: the engine reads it (=A1+0 or =DATEVALUE(A1)) as a number below 61.
+        # refused: DATEVALUE(A1) reads it as a number below 61, or A1+0 below 0
+        # (Dec-1-1899 is -29, Jan-1-1001 far below).
         "Dec-31-1899",
         "Dec/31/1899",
         "Dec-1-1899",
+        "Jan-1-1001",
         "1899-Dec-31",
         "31/Dec/1899",
         "\xa01/15/1900",
@@ -287,6 +289,12 @@ def test_text_the_engine_does_not_read_as_a_number_is_unchanged(raw: str, genera
         ("1234.5", False, 1234.5),
         ("1234.5", True, "1234.5"),
         # Read as 1 March 1900 (serial 61) or later.
+        # Read only as a small number (=A1+0), never as a date: kept in a Text cell.
+        ("5%", True, "5%"),
+        ("$5", True, "$5"),
+        ("12:00", True, "12:00"),
+        ("\t5", True, "\t5"),
+        ("\xa05\xa0", True, "\xa05\xa0"),
         ("3/1/1900", True, "3/1/1900"),
         ("1900-03-01", True, "1900-03-01"),
         ("1900-03-01", False, 61.0),

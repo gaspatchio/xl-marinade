@@ -58,14 +58,13 @@ schema is a versioned public contract.
   set into a cell formatted Text is refused by name too, as in any other cell: a
   date function reads that text as a date in the same leap-year region. And any
   value calc sets as text (in a Text cell, or a General cell value that stays text)
-  that is not a plain number is refused by name when the engine reads it as a number
-  below 61: calc asks the engine, evaluating `=A1+0` and `=DATEVALUE(A1)` with the
-  text in a scratch cell, rather than matching date shapes. Before, text the engine
-  read as an early date gave wrong numbers with status `ok` (`+1/15/1900`: DATEDIF
-  44984 where Excel gives 44985; `Dec-31-1899`: DATEDIF 44999 where Excel gives
-  `#VALUE!`). Text the engine gives `#VALUE!` for in both is left as it was. In a
-  Text cell this refuses non-date text the engine reads as a small number too
-  (`5%`, `$5`, `12:00`).
+  that is not a plain number is refused by name when the engine reads it as a date
+  before 1 March 1900: calc asks the engine, evaluating `=DATEVALUE(A1)` (refused
+  below 61) and `=A1+0` (refused below 0) with the text in a scratch cell, rather
+  than matching date shapes. Before, text the engine read as an early date gave
+  wrong numbers with status `ok` (`+1/15/1900`: DATEDIF 44984 where Excel gives
+  44985; `Dec-31-1899`: DATEDIF 44999 where Excel gives `#VALUE!`). Other text is
+  left as it was.
 
 ## [0.8.5] - 2026-12-20
 
