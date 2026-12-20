@@ -186,6 +186,7 @@ _GENERAL, _TEXT = False, True
         ("A5%", _GENERAL, "A5%"),
         ("5%", _TEXT, "5%"),  # a Text-formatted cell takes text as written
         (" 007 ", _TEXT, " 007 "),
+        ("1900-03-01", _TEXT, "1900-03-01"),  # serial 61 on: kept as text
         ("007", _GENERAL, 7.0),  # a General cell reads it as a number
         ("TRUE", _GENERAL, True),
         ("1_000", _GENERAL, "1_000"),  # any cell not formatted Text keeps it as text
@@ -240,6 +241,8 @@ def test_coerce_input_accepts(raw: str, stored: bool, want: object) -> None:
         ("1900-02-28", _GENERAL, "1900-03-01"),
         ("1900-02-29", _GENERAL, "1900-03-01"),
         ("1899-12-31", _GENERAL, "1900-03-01"),
+        ("1900-02-29", _TEXT, "1900-03-01"),  # a date function reads the text as a date
+        ("'1900-01-15", _TEXT, "1900-03-01"),
         ("2023-02-30", _GENERAL, "not a valid date"),
     ],
 )

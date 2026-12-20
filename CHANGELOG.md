@@ -54,7 +54,9 @@ schema is a versioned public contract.
   policy that sets a number below 61 into a cell a formula passes directly as a date
   argument is now refused, for the outputs that formula feeds, with
   `input_date_unsupported` naming the cell and the value. A date that reaches a date
-  function through another formula is not checked.
+  function through another formula is not checked. An ISO date before 1900-03-01
+  set into a cell formatted Text is refused by name too, as in any other cell: a
+  date function reads that text as a date in the same leap-year region.
 
 ## [0.8.5] - 2026-12-20
 

@@ -225,7 +225,8 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
     The cell's number format decides, not the value it holds:
 
     - a cell formatted Text (``@``) keeps the value as text, as written, less one
-      leading apostrophe;
+      leading apostrophe; an ISO date before 1900-03-01 is refused, as in any other
+      cell, because a date function reads it as a date;
     - any other cell reads an ISO ``YYYY-MM-DD`` date as its Excel 1900 serial,
       ``TRUE``/``FALSE`` (any case) as a boolean, a plain ASCII decimal (optional
       sign, digits, optional fraction and exponent) as that number, and anything else
@@ -240,12 +241,18 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
         CalcInputError: on a cell not formatted Text, for a spelling whose meaning
             depends on the locale (``5%``, ``1,000``, ``$100``, ``(100)``, digits other
             than 0-9, a date not written ``YYYY-MM-DD``, a time), a leading apostrophe,
-            an error value, a number outside Excel's range, and an ISO date before
-            1900-03-01.
+            an error value, a number outside Excel's range; on any cell, an ISO
+            date before 1900-03-01.
     """
     if text_format:
         # Excel's entry prefix: '123 typed into a cell holds the text 123.
-        return raw[1:] if raw.startswith("'") else raw
+        kept = raw[1:] if raw.startswith("'") else raw
+        # A date function reads an ISO date held as text as that date (DATEVALUE), so
+        # one in the 1900 leap-year region is refused as in any other cell.
+        text = kept.strip(" ")
+        if _ISO_DATE.fullmatch(text) and _before_march_1900(text):
+            raise _early_date(raw)
+        return kept
     # Excel's entry ignores ordinary spaces around a number, date or boolean, not other
     # white space (a non-breaking space makes the entry text).
     text = raw.strip(" ")
@@ -261,16 +268,27 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
     return raw
 
 
+def _before_march_1900(text: str) -> bool:
+    """True when the ISO date ``text`` falls before 1900-03-01 (Excel serial 61)."""
+    year, month, day = (int(part) for part in text.split("-"))
+    return (year, month, day) < (1900, 3, 1)
+
+
+def _early_date(raw: str) -> CalcInputError:
+    """The refusal of an ISO date before 1900-03-01 (D4)."""
+    return CalcInputError(
+        f"{raw!r} is before 1900-03-01: Excel's 1900 date system counts a "
+        "29 February 1900 (the 1900 leap-year error), so its serials before March "
+        "1900 are a day off the calendar, and it has no dates before 1900; give the "
+        "serial number instead"
+    )
+
+
 def _iso_serial(raw: str, text: str) -> float:
     """An ISO date's Excel 1900 serial; dates before 1900-03-01 are refused (D4)."""
+    if _before_march_1900(text):
+        raise _early_date(raw)
     year, month, day = (int(part) for part in text.split("-"))
-    if (year, month, day) < (1900, 3, 1):
-        raise CalcInputError(
-            f"{raw!r} is before 1900-03-01: Excel's 1900 date system counts a "
-            "29 February 1900 (the 1900 leap-year error), so its serials before March "
-            "1900 are a day off the calendar, and it has no dates before 1900; give the "
-            "serial number instead"
-        )
     try:
         return float((date(year, month, day) - _EXCEL_EPOCH).days)
     except ValueError as exc:

@@ -24,6 +24,7 @@ from tests.calc.conftest import F  # noqa: E402
 from xl_marinade.calc import CalcRequest, CalcResult, calc  # noqa: E402
 from xl_marinade.calc.formats import text_formatted  # noqa: E402
 from xl_marinade.calc.models import CellRef  # noqa: E402
+from xl_marinade.errors import CalcInputError  # noqa: E402
 
 Book = Callable[..., Path]
 
@@ -134,3 +135,40 @@ def test_a_column_formatted_text_formats_its_unlisted_cells(
     cells = [CellRef("Inputs", 5, 2), CellRef("Inputs", 1, 1), CellRef("Inputs", 2, 3)]
     cells.append(CellRef("Inputs", 3, 3))
     assert text_formatted(book, cells) == {CellRef("Inputs", 5, 2), CellRef("Inputs", 2, 3)}
+
+
+def _text_date_book(make_book: Book) -> Path:
+    # Inputs!B1 is formatted Text; DATEDIF and DAY read it as a date. 45000 is a serial.
+    proj = {
+        "D1": F('=DATEDIF(Inputs!B1,Inputs!B2,"d")', "#VALUE!"),
+        "D2": F("=DAY(Inputs!B1)", "#VALUE!"),
+    }
+    sheets = {"Inputs": {"B1": "x", "B2": 45000}, "Proj": proj}
+    return make_book("textdate", sheets, number_formats={"Inputs!B1": "@"})
+
+
+@pytest.mark.parametrize("raw", ["1900-01-15", "1900-02-29"])
+def test_an_early_iso_date_into_a_text_cell_is_refused_as_in_a_general_cell(
+    make_book: Book, tmp_path: Path, raw: str
+) -> None:
+    # Excel's DATEVALUE reads the text 1900-01-15 as serial 15 and 1900-02-29 as 60,
+    # the leap-year region IronCalc counts a day off (or not at all): DATEDIF gave
+    # 44984 where Excel gives 44985, and DAY gave #VALUE! where Excel gives 29, with
+    # status ok. A Text cell refuses them by name, as a General cell does.
+    imap = {"id_field": "id", "fields": {"t": "Inputs!B1"}}
+    with pytest.raises(
+        CalcInputError,
+        match=rf"policy 'A' field 't' \(Inputs!B1\): '{raw}' is before 1900-03-01: "
+        r"Excel's 1900 date system",
+    ):
+        _run(tmp_path, _text_date_book(make_book), f"id,t\nA,{raw}\n", imap, ["Proj!D1"])
+
+
+def test_a_later_iso_date_into_a_text_cell_stays_text(make_book: Book, tmp_path: Path) -> None:
+    # 1900-03-01 is serial 61: DATEDIF to 45000 is 45000 - 61 days, and DAY is 1.
+    imap = {"id_field": "id", "fields": {"t": "Inputs!B1"}}
+    book = _text_date_book(make_book)
+    got = _results(_run(tmp_path, book, "id,t\nA,1900-03-01\n", imap, ["Proj!D1", "Proj!D2"]))
+    d1, d2 = got[("A", "Proj!D1")], got[("A", "Proj!D2")]
+    assert (float(d1["value"]), d1["status"]) == (45000 - 61, "ok")
+    assert (float(d2["value"]), d2["status"]) == (1, "ok")
