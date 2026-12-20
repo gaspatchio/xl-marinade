@@ -206,9 +206,10 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   single constant cells, or a vector as a range field
   `{"prem": {"range": "Inputs!B3:B7", "period_start": 1}}` with one policies
   column per period, `prem[1]`..`prem[5]`; every cell is set and checked as a
-  one-cell field, and a missing/extra period column, a 2-D range, a formula,
-  unread or merged cell, or a blank without `"blank": "stored"`/`"clear"` is
-  refused), `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
+  one-cell field, and a missing/extra period column, a 2-D or whole-column
+  range, a formula, unread or merged cell (map a name over the merges' top-left
+  cells instead), a short CSV row, or a blank without
+  `"blank": "stored"`/`"clear"` is refused), `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
   or `{"npv": {"cell": "Summary!B4"}}`). **`period_start` is required on every
   range, no default; periods count from it.** `check.json` names stored results
   for other input sets (results sheet + id column + output-to-column map, a

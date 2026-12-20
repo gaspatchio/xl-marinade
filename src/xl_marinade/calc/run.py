@@ -506,6 +506,14 @@ def _vector_inputs(graph: WorkbookGraph, vf: VectorField) -> tuple[_Vector, dict
             take a value (:func:`_constant_cell`).
     """
     what = f"map field {vf.name!r}"
+    if graph.whole_target(vf.target):
+        # A whole column starts at row 1 (a whole row at column A), usually a header,
+        # and ends where the sheet's used range ends, so the periods would move with it.
+        raise CalcInputError(
+            f"{what}: range {vf.target!r} is a whole column or row, which starts at row 1 "
+            "or column A and ends where the sheet's used range does; give the range's "
+            "first and last cell (Inputs!B3:B7)"
+        )
     cells = line_cells(graph.resolve_target(vf.target), vf.target, what)
     if not cells:
         raise CalcInputError(f"{what}: range {vf.target!r} holds no cells")
@@ -519,9 +527,27 @@ def _vector_inputs(graph: WorkbookGraph, vf: VectorField) -> tuple[_Vector, dict
             )
         except CalcInputError as exc:
             problems.append(str(exc))
+    merged = [graph.merge_of(c) for c in cells]
+    if any(m is not None for m in merged):
+        tops = list(
+            dict.fromkeys(m[0] if m is not None else c for c, m in zip(cells, merged, strict=True))
+        )
+        example = ",".join(_absolute(c) for c in tops[:4]) + (",..." if len(tops) > 4 else "")
+        problems.append(
+            f"range field {vf.name!r} ({vf.target!r}) covers merged cells: define a name "
+            f"over each merge's top-left cell, such as {example}, and give that name as "
+            "its range"
+        )
     if problems:
         raise CalcInputError("; ".join(problems))
     return vector, inputs
+
+
+def _absolute(cell: CellRef) -> str:
+    """``Sheet!$B$3``, as a defined name's reference is written."""
+    sheet, _, ref = cell.a1().rpartition("!")
+    m = re.match(r"([A-Z]+)([0-9]+)$", ref)
+    return f"{sheet}!${m.group(1)}${m.group(2)}" if m is not None else cell.a1()
 
 
 def _sheet(graph: WorkbookGraph, name: str, what: str) -> str:
@@ -726,7 +752,11 @@ def _vector_record(
 
 
 def _input_use(
-    graph: WorkbookGraph, inputs: dict[str, CellRef], reach: frozenset[CellRef], id_field: str
+    graph: WorkbookGraph,
+    inputs: dict[str, CellRef],
+    reach: frozenset[CellRef],
+    id_field: str,
+    vectors: dict[str, _Vector] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Per map field, the cell it sets and whether a requested output reads it, for
     ``run.json``: True, False, or ``"unknown"`` when only a read the graph cannot place
@@ -742,11 +772,23 @@ def _input_use(
     hidden: HiddenReads | None = None
     use: dict[str, dict[str, object]] = {}
     problems: list[str] = []
+    vector_of = {
+        column: vector for vector in (vectors or {}).values() for column in vector.columns()
+    }
+    unread_vectors: list[_Vector] = []
     for name, cell in inputs.items():
         if hidden is None:
             hidden = hidden_reads(graph)  # one workbook scan per run
         read = field_read(graph, cell, reach, hidden)
-        if read is None and name != id_field:
+        vector = vector_of.get(name)
+        if read is None and vector is not None:
+            problems.append(
+                f"map field {name!r} sets {cell.a1()}, which no formula reads, so its "
+                "value would change nothing"
+            )
+            if vector not in unread_vectors:
+                unread_vectors.append(vector)
+        elif read is None and name != id_field:
             problems.append(
                 f"map field {name!r} sets {cell.a1()}, which no formula reads, so its "
                 "value would change nothing; map the field onto the input cell the "
@@ -756,9 +798,37 @@ def _input_use(
             "target": cell.a1(),
             "read_by_requested_outputs": False if read is None else read,
         }
+    for vector in unread_vectors:
+        target = f"range field {vector.field.name!r} ({vector.field.target!r})"
+        assert hidden is not None
+        read_nearby = [
+            f"{cell.a1()}, just {where} it, is read"
+            for cell, where in _neighbours(vector.cells)
+            if field_read(graph, cell, reach, hidden) is not None
+        ]
+        if read_nearby:
+            problems.append(f"{target} may be shifted: {'; '.join(read_nearby)}")
+        else:
+            problems.append(
+                f"{target} may be shifted or too long: give the range the cells the formulas read"
+            )
     if problems:
         raise CalcInputError("; ".join(problems))
     return use
+
+
+def _neighbours(cells: list[CellRef]) -> list[tuple[CellRef, str]]:
+    """The cell one step before a range's first cell and one after its last, along the
+    range (down a column; across a row), where they are on the sheet."""
+    first, last = cells[0], cells[-1]
+    across = len(cells) > 1 and first.row == last.row
+    step = (0, 1) if across else (1, 0)
+    out: list[tuple[CellRef, str]] = []
+    before = CellRef(first.sheet, first.row - step[0], first.col - step[1])
+    if before.row >= 1 and before.col >= 1:
+        out.append((before, "before"))
+    out.append((CellRef(last.sheet, last.row + step[0], last.col + step[1]), "after"))
+    return out
 
 
 # -- reports -------------------------------------------------------------------
@@ -1003,19 +1073,39 @@ def _check_against(
         table_rows = _id_rows(
             graph, table_sheet, _column(t.id_column, "table.id_column"), t.first_row
         )
+        entries: list[tuple[str, str, CellRef, int]] = []  # (label, input name, cell, col)
         for name, letters in t.fields.items():
             vector = s.vectors.get(name)
             if vector is not None:
                 cols = _columns(letters, vector.cells, f"check table field {name!r}")
                 for column, cell, col in zip(vector.columns(), vector.cells, cols, strict=True):
-                    table_cols[cell] = col
-                    table_names[cell] = column
+                    entries.append((f"'{name}' ({column})", column, cell, col))
                 continue
             if name not in s.inputs:
                 raise CalcInputError(f"check table field {name!r} is not in the input map")
             cell = s.inputs[name]
-            table_cols[cell] = _columns(letters, [cell], f"check table field {name!r}")[0]
+            col = _columns(letters, [cell], f"check table field {name!r}")[0]
+            entries.append((repr(name), name, cell, col))
+        problems: list[str] = []
+        cell_label: dict[CellRef, str] = {}
+        col_label: dict[int, str] = {}
+        for label, name, cell, col in entries:
+            if cell in cell_label:
+                problems.append(
+                    f"check table fields {cell_label[cell]} and {label} both set {cell.a1()}"
+                )
+            if col in col_label:
+                first, second = sorted((col_label[col], label))
+                problems.append(
+                    f"check table fields {first} and {second} both read table column "
+                    f"{_number_to_col(col)}"
+                )
+            cell_label.setdefault(cell, label)
+            col_label.setdefault(col, label)
+            table_cols[cell] = col
             table_names[cell] = name
+        if problems:
+            raise CalcInputError("; ".join(problems))
     selector = _input_cell(graph, check.selector, "selector") if check.selector else None
 
     # A set vouches only for the paths that fed the outputs it was compared on: through
@@ -1093,6 +1183,7 @@ def _check_outputs(graph: WorkbookGraph, targets: dict[str, str]) -> dict[CellRe
     problems: list[str] = []
     labelled: dict[str, CellRef] = {}
     outputs: dict[CellRef, int] = {}
+    by_column: dict[int, str] = {}
     for target, letters in targets.items():
         what = f"check output {target!r}"
         try:
@@ -1107,6 +1198,15 @@ def _check_outputs(graph: WorkbookGraph, targets: dict[str, str]) -> dict[CellRe
             label = target if len(cells) == 1 else f"{target} ({cell.a1()})"
             labelled[label] = cell
             outputs[cell] = col
+            other = by_column.get(col)
+            if other is not None:
+                # One results column holds one output's values: one of the two would be
+                # compared against another output's numbers.
+                problems.append(
+                    f"check outputs {other!r} and {label!r} both read results column "
+                    f"{_number_to_col(col)}"
+                )
+            by_column.setdefault(col, label)
     problems.extend(_shared_cells(labelled, "check outputs"))
     if problems:
         raise CalcInputError("; ".join(problems))
@@ -1457,7 +1557,7 @@ def calc(req: CalcRequest) -> CalcResult:
         variables, outputs, inputs, vectors = _resolve_targets(graph, specs, targets, input_map)
         _policy_columns(policy_file, vectors)
         static_up = frozenset(graph.upstream(outputs))
-        input_use = _input_use(graph, inputs, static_up, input_map.id_field or "id")
+        input_use = _input_use(graph, inputs, static_up, input_map.id_field or "id", vectors)
         vector_use = _vector_record(vectors, input_use)
         patterns = _merge_patterns(
             _with_unheld_externals(

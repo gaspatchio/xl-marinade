@@ -30,7 +30,7 @@ pip install 'xl-marinade[calc]'
 | Option | File | What it holds |
 |---|---|---|
 | `WORKBOOK` | `.xlsx` / `.xlsm` | The model, saved by Excel so it carries stored values. |
-| `--policies` | `policies.csv` | One row per input set. An id column plus one column per mapped field (one per period for a range field: `prem[1]`, `prem[2]`, ...). UTF-8 (save from Excel as "CSV UTF-8"). Values are read exactly as written, spaces included; ids stay text and lose surrounding spaces, also where the id is mapped to a cell. A blank value (empty or only spaces), a duplicate id, a duplicate column name or a row with more values than the header has names (an unquoted `250,000`) is an error, and so is a value under a column with no name. Columns with no name (the empty trailing columns some exports add) are ignored while they are empty, and so are empty values past the last column. |
+| `--policies` | `policies.csv` | One row per input set. An id column plus one column per mapped field (one per period for a range field: `prem[1]`, `prem[2]`, ...). UTF-8 (save from Excel as "CSV UTF-8"). Values are read exactly as written, spaces included; ids stay text and lose surrounding spaces, also where the id is mapped to a cell. A blank value (empty or only spaces), a duplicate id, a duplicate column name, a row with more values than the header has names (an unquoted `250,000`) or a row that stops before the header's last named column (it would leave every later column blank, even where a blank is allowed) is an error, and so is a value under a column with no name. Columns with no name (the empty trailing columns some exports add) are ignored while they are empty, and so are empty values past the last column. |
 | `--map` | `map.json` | Which cell or defined name each field sets. |
 | `--outputs` | repeatable | Output cells, ranges or defined names (`'Results!B5:B64'`). Ranges expand to cells. |
 | `--variables` | `vars.json` | Optional. Named output variables for `rows.csv`. |
@@ -144,18 +144,27 @@ that names the field and the cell:
 
 - a 2-D range, or a name whose areas lie on more than one sheet (the same rule as
   `vars.json`);
+- a whole column or row (`Inputs!B:B`, `Inputs!3:3`, or a name over one). It starts at
+  row 1 or column A, usually a header, and ends where the sheet's used range ends, so
+  its periods would move as the sheet grows. Give the first and last cell instead;
 - a missing period column (`prem[5]` when the range has 5 cells from period 1);
 - an extra period column (`prem[6]`, or `prem[0]` when periods start at 1): it would set
   nothing, so it is refused rather than ignored. A bare `prem` column, or a period
-  written `prem[01]` or `prem[x]`, is refused too;
+  written `prem[01]` or `prem[x]`, is refused too, and so is a column that differs from
+  the field's name only in case (`Prem[6]` next to `prem[1]`..`prem[5]`), which would
+  otherwise be ignored as unmapped;
 - a cell of the range that holds a formula or lies in an array formula's range;
 - a cell of the range that no formula reads. This catches a range one row off, which
-  would put each value one period late;
+  would put each value one period late; the error says the range may be shifted and
+  names the cell just before or after it when a formula reads that one;
 - a cell of the range that another field sets too (checked cell by cell, against
   one-cell fields and other ranges alike);
 - a cell inside a merged cell other than its top-left cell. Excel keeps a merge's value
   only in its top-left cell, so a value set into another cell of the merge is one Excel
-  could never hold. This applies to one-cell fields too;
+  could never hold. This applies to one-cell fields too. To map a range of merged
+  cells, such as premiums in `B3:C3`, `D3:E3` and `F3:G3`, define a name over each
+  merge's top-left cell (`Inputs!$B$3,Inputs!$D$3,Inputs!$F$3`) and give that name as
+  the range; the error suggests one;
 - a blank value, as for a one-cell field, unless the field opts in.
 
 A policy whose term is shorter than the range leaves the later periods blank. Say what
@@ -294,7 +303,10 @@ on. A range field in `inputs.table.fields` uses the same form (`{"prem": "C:G"}`
 run must have exactly as many columns as the range has cells; a run of another length,
 one written right to left (`G:C`), a single column for a range, a run for a single cell
 and a 2-D range are each an error that names the output (or field) and its cells, since
-pairing a cell with another period's column would compare the wrong numbers. `inputs` has exactly one
+pairing a cell with another period's column would compare the wrong numbers. Two
+outputs that read one results column, two input-table fields that read one table column,
+and two input-table entries that set one cell (such as `"prem[3]": "E"` next to
+`"prem": "C:G"`) are errors too. `inputs` has exactly one
 of `table` (a column per `map.json` field) or `selector` (a single cell, e.g.
 `"Control!C4"`, that picks the input set by id; it may be a mapped field's cell too). Only
 input sets the engine reproduced count towards the exercised paths.

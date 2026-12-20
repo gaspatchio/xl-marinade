@@ -25,7 +25,14 @@ schema is a versioned public contract.
   `check.json`, a range output takes a left-to-right run of as many results
   columns (`"Proj!C3:C7": "C:G"`), and so does a range field in `inputs.table`.
   An input mapped inside a merged cell, other than at its top-left cell, is now
-  refused too, for one-cell fields as well: Excel holds a merge's value only there.
+  refused too, for one-cell fields as well: Excel holds a merge's value only there;
+  for a range over merged cells the error suggests a name over the merges' top-left
+  cells. Also refused: a whole column or row as a range field, a period column that
+  differs from its field's name only in case, two `check.json` outputs on one results
+  column, and two input-table fields on one table column or one cell. A cell of a
+  range field that no formula reads says the range may be shifted.
+- **`policies.csv` refuses a row that stops before the header's last named column.**
+  It would leave every later column blank, even where a blank is allowed.
 
 ### Fixed
 - **`marinade calc` sets a policy value the way Excel reads typing: by the cell's

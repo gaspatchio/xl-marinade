@@ -617,3 +617,122 @@ def test_a_one_cell_field_over_a_range_says_how_to_map_a_vector(
         r"to set one value per cell, write the field as \{\"range\"",
     ):
         calc(_req(tmp_path, book, "id,prem\nA,1\n", imap=imap))
+
+
+# -- review round 1 (R1, R2, N1-N4) ------------------------------------------------------
+
+
+@pytest.mark.parametrize("opt_in", [None, "stored", "clear"])
+def test_a_short_row_is_refused_by_name(
+    make_book: Book, tmp_path: Path, opt_in: str | None
+) -> None:
+    # A row that stops after prem[3] would leave prem[4] and prem[5] blank without a
+    # word (with an opt-in, the stored or a cleared value), whatever the file meant.
+    book = _book(make_book)
+    imap = _map(blank=opt_in) if opt_in else MAP
+    with pytest.raises(
+        CalcInputError,
+        match=r"policy 'A' \(.*policies\.csv line 2\) has 5 fields but the header names 7",
+    ):
+        calc(_req(tmp_path, book, f"{HEADER}\nA,2,1,2,3\n", imap=imap))
+
+
+def test_a_range_over_merged_cells_says_how_to_map_it(make_book: Book, tmp_path: Path) -> None:
+    # Premiums across a row, each in a merge of two columns: B3:C3, D3:E3, F3:G3.
+    sheets = {
+        "Inputs": {"B3": 10, "D3": 20, "F3": 30},
+        "Proj": {"B1": F("=Inputs!B3*1+Inputs!D3*10+Inputs!F3*100", 3210)},
+    }
+    merges = [("Inputs", "B3:C3"), ("Inputs", "D3:E3"), ("Inputs", "F3:G3")]
+    names = {"Prem": "Inputs!$B$3,Inputs!$D$3,Inputs!$F$3"}
+    book = make_book("mergerow", sheets, merges=merges, names=names)
+    imap = {"id_field": "id", "fields": {"p": {"range": "Inputs!B3:G3", "period_start": 1}}}
+    with pytest.raises(
+        CalcInputError,
+        match=r"range field 'p' \('Inputs!B3:G3'\) covers merged cells: define a name over "
+        r"each merge's top-left cell, such as Inputs!\$B\$3,Inputs!\$D\$3,Inputs!\$F\$3, "
+        r"and give that name as its range",
+    ):
+        calc(
+            _req(
+                tmp_path,
+                book,
+                "id,p[1],p[2],p[3],p[4],p[5],p[6]\nA,1,1,1,1,1,1\n",
+                imap=imap,
+                outputs=["Proj!B1"],
+            )
+        )
+    # The advice works: 1 + 2*10 + 3*100 by hand.
+    imap = {"id_field": "id", "fields": {"p": {"range": "Prem", "period_start": 1}}}
+    res = calc(_req(tmp_path, book, "id,p[1],p[2],p[3]\nA,1,2,3\n", imap=imap, outputs=["Proj!B1"]))
+    row = _results(res)[("A", "Proj!B1")]
+    assert (float(row["value"]), row["status"]) == (1 + 2 * 10 + 3 * 100, "ok")
+
+
+def test_a_period_column_differing_only_in_case_is_refused(tmp_path: Path) -> None:
+    imap = load_input_map(_write(tmp_path, "map.json", json.dumps(MAP)))
+    path = _write(tmp_path, "case.csv", f"{HEADER},Prem[6]\nA,2,1,1,1,1,1,1\n")
+    with pytest.raises(
+        CalcInputError,
+        match=r"column 'Prem\[6\]' differs from range field 'prem' only in case",
+    ):
+        load_policy_file(path, imap)
+
+
+@pytest.mark.parametrize("target", ["Inputs!B:B", "Inputs!3:3", "WholeB"])
+def test_a_whole_column_or_row_range_field_is_refused(
+    make_book: Book, tmp_path: Path, target: str
+) -> None:
+    book = _book(make_book, names={"WholeB": "Inputs!$B:$B"})
+    with pytest.raises(
+        CalcInputError,
+        match=r"map field 'prem': range '.*' is a whole column or row, which starts at row "
+        r"1 or column A",
+    ):
+        calc(_req(tmp_path, book, f"{HEADER}\nA,2,1,1,1,1,1\n", imap=_map(range=target)))
+
+
+def test_unread_cells_of_a_range_field_say_it_may_be_shifted(
+    make_book: Book, tmp_path: Path
+) -> None:
+    book = _book(make_book)
+    with pytest.raises(CalcInputError) as exc:
+        calc(_req(tmp_path, book, f"{HEADER}\nA,2,1,1,1,1,1\n", imap=_map(range="Inputs!B4:B8")))
+    msg = str(exc.value)
+    assert "map field 'prem[5]' sets Inputs!B8, which no formula reads" in msg
+    assert (
+        "range field 'prem' ('Inputs!B4:B8') may be shifted: Inputs!B3, just before it, is read"
+    ) in msg
+    assert "map the field onto the input cell" not in msg
+
+
+@pytest.mark.parametrize(
+    ("outputs", "fields", "message"),
+    [
+        (
+            {"Proj!C3:C7": "C:G", "Proj!C9": "E"},
+            None,
+            r"check outputs 'Proj!C3:C7 \(Proj!C5\)' and 'Proj!C9' both read results column E",
+        ),
+        (
+            {"Proj!C9": "H"},
+            {"rate": "C", "prem": "C:G"},
+            r"check table fields 'prem' \(prem\[1\]\) and 'rate' both read table column C",
+        ),
+        (
+            {"Proj!C9": "H"},
+            {"rate": "B", "prem": "C:G", "prem[3]": "E"},
+            r"check table fields 'prem' \(prem\[3\]\) and 'prem\[3\]' both set Inputs!B5",
+        ),
+    ],
+)
+def test_overlapping_check_columns_are_refused(
+    make_book: Book,
+    tmp_path: Path,
+    outputs: dict[str, str],
+    fields: dict[str, str] | None,
+    message: str,
+) -> None:
+    book = _check_book(make_book, "chkoverlap")
+    with pytest.raises(CalcInputError, match=message):
+        calc(_req(tmp_path, book, f"{HEADER}\nA,2,1,2,3,4,5\n", check=_check(outputs, fields)))

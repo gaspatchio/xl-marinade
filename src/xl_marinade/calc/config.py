@@ -186,6 +186,15 @@ def _no_dropped_fields(
             f"policy {pid!r} ({path} line {line}) has {len(fields)} fields but the "
             f"header names {len(header)}: quote a value that holds a comma"
         )
+    named = [i for i, name in enumerate(header) if name.strip()]
+    if named and len(fields) <= named[-1]:
+        # A row that stops early leaves every later column blank: refused even where a
+        # blank is allowed, since nothing says the file meant it.
+        raise CalcInputError(
+            f"policy {pid!r} ({path} line {line}) has {len(fields)} fields but the header "
+            f"names {named[-1] + 1}: it stops before column {header[len(fields)]!r}; give "
+            "every column, empty where the value is blank"
+        )
     for i, name in enumerate(header[: len(fields)]):
         if not name.strip() and fields[i].strip():
             raise CalcInputError(
@@ -213,7 +222,18 @@ def _vector_periods(path: Path, header: list[str], input_map: InputMap) -> dict[
             ``prem[x]``, ``prem[01]``): it would be read by nothing.
     """
     periods: dict[str, list[int]] = {name: [] for name in input_map.vectors}
+    folded = {name.casefold(): name for name in input_map.vectors}
     for h in header:
+        m = _PERIOD_COLUMN.match(h)
+        stem = m.group("name") if m is not None else h
+        near = folded.get(stem.casefold())
+        if near is not None and stem != near and stem not in input_map.fields:
+            # Field names are case-sensitive, so Prem[6] would be ignored as unmapped
+            # next to prem[1]..prem[5]: a value nothing sets.
+            raise CalcInputError(
+                f"{path} column {h!r} differs from range field {near!r} only in case; "
+                f"field names are case-sensitive: write {near!r}"
+            )
         if h in input_map.vectors:
             vf = input_map.vectors[h]
             raise CalcInputError(

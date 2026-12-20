@@ -538,6 +538,15 @@ class WorkbookGraph:
             if (ref := CellRef(sheet, r, c)) in self._formula
         ]
 
+    def whole_target(self, target: str) -> bool:
+        """True when ``target`` is a whole column or row (``Calc!B:B``, ``Calc!3:3``) or a
+        workbook name over one."""
+        text = target.strip()
+        if _parse_rect(text) is None and _parse_whole(text) is not None:
+            return True
+        found = self.lookup_name(text, None)
+        return found is not None and found.whole
+
     def add_merges(self, merges: Iterable[tuple[CellRef, CellRef]]) -> None:
         """Record merged cells as (top-left, bottom-right); the IR has no merges."""
         for top_left, bottom_right in merges:
