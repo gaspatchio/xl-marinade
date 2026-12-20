@@ -17,7 +17,7 @@ A rewrite in a branch the stored inputs do not take is probed like any other bra
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from datetime import date
 from typing import TYPE_CHECKING
 
@@ -263,16 +263,18 @@ def _date_refs(node: ASTNode, guarded: bool = False) -> Iterator[tuple[str, bool
 
 
 def date_text_swaps(
-    graph: WorkbookGraph, *, inputs: Collection[CellRef]
+    graph: WorkbookGraph, *, inputs: Collection[CellRef], fixed: Callable[[CellRef], bool]
 ) -> dict[CellRef, dict[str, str]]:
     """Per formula cell, the references to replace in date arguments, with the ISO
     text (quoted, as a formula literal) to put in their place.
 
-    A reference qualifies when it points at one constant text cell that is not an input
-    (an input changes per policy) or a cell of an array formula's range (the graph must
-    hold the arrays already) and that :func:`read_date_text` reads, and every use of it
-    as a date argument sits only under functions that pass errors on
-    (:data:`_PASS_ERRORS`).
+    A reference qualifies when it points at one cell that holds text
+    :func:`read_date_text` reads, and every use of it as a date argument sits only under
+    functions that pass errors on (:data:`_PASS_ERRORS`). The cell is a constant that
+    is not an input (an input changes per policy), or a formula ``fixed`` proves gives
+    the same value for every policy (:class:`~xl_marinade.calc.fixed.FixedCells`; a
+    label built as ``=B10&" "&B9``). It is never a cell of an array formula's range
+    (the graph must hold the arrays already).
     """
     out: dict[CellRef, dict[str, str]] = {}
     moving = set(inputs)
@@ -290,17 +292,15 @@ def date_text_swaps(
             if ref.casefold() in guarded:
                 continue
             source = _ref_cell(graph, cell, ref)
-            if (
-                source is None
-                or source in moving
-                or graph.formula(source) is not None
-                or graph.array_anchor(source) is not None
-            ):
+            if source is None or source in moving or graph.array_anchor(source) is not None:
                 continue
             stored = graph.stored(source)
             when = read_date_text(stored) if isinstance(stored, str) else None
-            if when is not None:
-                swaps[ref] = f'"{when.isoformat()}"'
+            if when is None:
+                continue
+            if graph.formula(source) is not None and not fixed(source):
+                continue
+            swaps[ref] = f'"{when.isoformat()}"'
         if swaps:
             out[cell] = swaps
     return out

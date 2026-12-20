@@ -300,6 +300,32 @@ def _array_ranges(xml: str, sheet: str) -> list[ArrayRange]:
     return out
 
 
+_ABSOLUTE_RE = re.compile(r"^(?:(?:'[^']*(?:''[^']*)*'|[^'!]+)!)?\$[A-Za-z]{1,3}\$[0-9]+$")
+
+
+def _is_absolute(ref: str) -> bool:
+    """True for a one-cell reference with ``$`` on both column and row, which reads the
+    same cell from every cell of a shared formula (``Labels!$C$4``)."""
+    return _ABSOLUTE_RE.match(ref.strip()) is not None
+
+
+def _shared_groups(xml: str, sheet: str) -> dict[str, list[CellRef]]:
+    """Every cell of each shared formula on the sheet, master included, by ``si``."""
+    groups: dict[str, list[CellRef]] = defaultdict(list)
+    for m in _C_RE.finditer(xml):
+        body = m.group(3)
+        if body is None or "<f" not in body:
+            continue
+        pos = _cell_pos(m.group(1))
+        fm = _F_RE.search(body)
+        if pos is None or fm is None:
+            continue
+        attrs = dict(_ATTR_RE.findall(fm.group(1)))
+        if attrs.get("t") == "shared" and "si" in attrs:
+            groups[attrs["si"]].append(CellRef(sheet, *pos))
+    return groups
+
+
 def _prepare_sheet(
     xml: str, sheet: str, rewriter: _Rewriter, date_text: dict[CellRef, dict[str, str]]
 ) -> _SheetResult:
@@ -314,6 +340,7 @@ def _prepare_sheet(
     arrays = _array_ranges(xml, sheet)
     array_cells = {cell for array in arrays for cell in array.cells()}
 
+    shared_groups = _shared_groups(xml, sheet)
     stripped = 0
     held: dict[CellRef, list[str]] = {}
     shared_held: dict[str, list[str]] = {}
@@ -349,11 +376,23 @@ def _prepare_sheet(
             plain = _xml_unescape(text)
             source = plain
             swaps = date_text.get(cell) if cell is not None else None
-            # Not in a shared formula (its other cells shift the text) or an array.
-            if swaps and cell is not None and not shared and attrs_d.get("t") != "array":
-                source = replace_date_args(plain, swaps)
+            if swaps and cell is not None:
+                # A shared formula's text is its master's, shifted for each other cell:
+                # only a fully absolute reference that every cell swaps alike is safe.
+                members = shared_groups.get(si, [cell]) if shared else [cell]
+                usable = {
+                    ref: new
+                    for ref, new in swaps.items()
+                    if not shared
+                    or (
+                        _is_absolute(ref)
+                        and all(date_text.get(m, {}).get(ref) == new for m in members)
+                    )
+                }
+                source = replace_date_args(plain, usable)
                 if source != plain:
-                    applied[cell] = swaps
+                    for member in members:
+                        applied[member] = usable
             new, refs = rewriter.rewrite(source, shared=shared)
             if refs and cell is not None:
                 held[cell] = refs
@@ -451,7 +490,7 @@ def prepare_engine_copy(
     the cell. ``stripped`` counts formula cells plus the non-anchor cells of array ranges.
     ``date_text`` gives, per formula cell, references to replace in date-function
     arguments (:func:`~xl_marinade.calc.date_text.date_text_swaps`); they are applied
-    before the other rewrites, except in shared and array formulas.
+    before the other rewrites; in a shared formula, only fully absolute references.
 
     Raises:
         CalcInputError: if ``src`` is not a readable xlsx package.

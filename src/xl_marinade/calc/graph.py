@@ -514,11 +514,14 @@ class WorkbookGraph:
         rewritten formula, so the probes are planned from what the engine computes.
         The edges are left as they are. The cell gets a family of its own: its probes
         then count only for itself, and a copied-down sibling that reads real dates
-        does not vouch for a branch that reads the rewritten text."""
+        does not vouch for a branch that reads the rewritten text. The other cells of
+        an array formula's range move with their anchor."""
         if cell not in self._formula:
             raise KeyError(f"{cell.a1()} holds no formula")
         self._formula[cell] = text
         self._family[cell] = f"{cell.a1()}|date text"
+        for member in self.array_members(cell):
+            self._family[member] = self._family[cell]
 
     def formula_cells(self) -> list[CellRef]:
         """Every formula cell, sorted: cells holding a formula, and every other cell of

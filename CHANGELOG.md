@@ -8,6 +8,14 @@ schema is a versioned public contract.
 ## [Unreleased]
 
 ### Fixed
+- **`marinade calc` reads date text in array formulas, in copied-down formulas, and
+  when a formula builds it.** 0.8.4 read date text such as `December 2023` only from a
+  typed cell into a plain formula. A period label is often built from a month name and
+  a year (`=C2&" "&C3`) and read by an array formula such as
+  `{=SUM(IF(YEAR(Labels!$C$4)=years,amounts))}` copied across a sheet, so those cells
+  still gave `#VALUE!`. The text is now read when a formula builds it, as long as
+  calc proves that formula gives the same text for every policy; the call is converted inside array formulas, and in
+  copied-down formulas when the reference is absolute. Reported by Klaas Stijnen.
 - **`marinade calc` no longer refuses an array formula over constants.** calc cannot
   place a probe inside an array formula, and refused such a cell for every policy
   (`branch not checked`, `comparison not checked`, `number-to-text not checked`), and
