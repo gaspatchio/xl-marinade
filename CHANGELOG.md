@@ -7,6 +7,14 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+The experimental `marinade calc` takes ranges as inputs and checks ranges as
+outputs, so a model with per-period assumptions can be run without one field per
+cell. Policy values now take the cell's number format, and date text the engine
+would read as a date before 1 March 1900 is refused by name. The SQLite schema is
+unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
+
 ### Added
 - **`marinade calc` takes vector inputs and checks vector outputs (#79).** A
   `map.json` field can be a range, written as in `vars.json`:
@@ -77,7 +85,7 @@ schema is a versioned public contract.
 
 Two fixes to the experimental `marinade calc`, so date labels built by formulas and
 read by array formulas compute instead of being refused. The output schema is
-unchanged at 3.0.
+unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
 
 ### Fixed
 - **`marinade calc` reads date text in array formulas, in copied-down formulas, and
@@ -183,7 +191,7 @@ Fixes found by a deliberate search for wrong results in `marinade calc` and
 `marinade values`. Most of them make `calc` refuse, by name, cases it used to
 answer wrongly with status `ok`. One fix is in extraction: a formula's cached
 text result is now stored exactly as Excel saved it. The output schema is
-unchanged at 3.0.
+unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
 
 ### Fixed
 - **A formula's text result is stored exactly as Excel saved it.** The
@@ -613,7 +621,7 @@ database also records whether its VBA was read at all (#48), so a macro
 workbook extracted without the `[vba]` extra no longer looks like one with no
 macros. Diff output gains `VBA_*` change types and eight `summary.vba_*`
 counts, and `ir_metadata` gains `vba_extraction`. The output schema is
-unchanged at 3.0.
+unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
 
 ### Added
 - The extracted database records whether its VBA was read (#48):
