@@ -7,6 +7,12 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-20
+
+Two fixes to the experimental `marinade calc`, so date labels built by formulas and
+read by array formulas compute instead of being refused. The output schema is
+unchanged at 3.0.
+
 ### Fixed
 - **`marinade calc` reads date text in array formulas, in copied-down formulas, and
   when a formula builds it.** 0.8.4 read date text such as `December 2023` only from a
