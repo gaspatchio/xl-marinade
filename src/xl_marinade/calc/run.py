@@ -139,6 +139,8 @@ _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # Excel's number entry, in ASCII: optional sign, digits with an optional fraction (or a
 # bare fraction), optional exponent. No "_" separators, no inf/nan, no other scripts.
 _PLAIN_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_UNSIGNED_NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_NUMBER_DECORATION = frozenset("$€£¥%,")
 _EXCEL_MAX = 9.99999999999999e307  # the largest number Excel accepts typed into a cell
 _EXCEL_MIN = 2.2251e-308  # the smallest positive number Excel holds
 _TIME = re.compile(r"[0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\.[0-9]+)?)?(?:\s*[AaPp][Mm])?")
@@ -235,9 +237,9 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
       set into a boolean cell is the number 5.
 
     A value set as text that is not a plain number is refused, in any cell, when the
-    engine reads it as a date before 1 March 1900: ``=DATEVALUE(A1)`` below 61 or
-    ``=A1+0`` below 0 (:func:`_engine_reads_early`). The engine is asked, not a list
-    of date shapes.
+    engine reads it as a date before 1 March 1900: ``=DATEVALUE(A1)`` below 61, or,
+    for text that is not number-like, ``=A1+0`` a whole number below 61
+    (:func:`_engine_reads_early`). The engine is asked, not a list of date shapes.
 
     The result is the cell's value, not what someone would type: Excel's typing rules
     for other formats are not applied (a percentage cell takes ``0.05`` for 5%), and a
@@ -280,16 +282,35 @@ def coerce_input(raw: str, text_format: bool) -> float | str | bool:
 
 def _engine_reads_early(text: str) -> bool:
     """True when the engine reads the text ``text`` held in a cell as a date before
-    1 March 1900: ``=DATEVALUE(A1)`` gives a number below 61, or ``=A1+0`` a number
-    below 0 (``Dec-1-1899`` is -29 there and an error to DATEVALUE). Excel's serials
-    before March 1900 count a 29 February 1900 the engine does not, and Excel has no
-    dates before 1900 where the engine reads some, so such text is refused (D4). The
-    engine is asked, not a list of date shapes; text it reads only as a small number
-    (``5%``, ``$5``, ``12:00``) is no date and is kept."""
+    1 March 1900: ``=DATEVALUE(A1)`` gives a number below 61; or ``text`` is not
+    number-like (:func:`_number_like`) and ``=A1+0`` gives a whole number below 61
+    (``Dec-1-1899`` is -29 and ``1.5.1900`` is 6 there; a date read is whole, so
+    ``12:00``, 0.5, is kept). Excel's serials before March 1900 count a 29 February
+    1900 the engine does not, and Excel has no dates before 1900 where the engine
+    reads some, so such text is refused (D4). The engine is asked, not a list of date
+    shapes."""
     plus_zero, datevalue = text_number_reads(text)
-    return (datevalue is not None and datevalue < _MARCH_1900) or (
-        plus_zero is not None and plus_zero < 0
+    if datevalue is not None and datevalue < _MARCH_1900:
+        return True
+    return (
+        plus_zero is not None
+        and plus_zero < _MARCH_1900
+        and plus_zero.is_integer()
+        and not _number_like(text)
     )
+
+
+def _number_like(text: str) -> bool:
+    """True when ``text`` is a number once currency symbols, ``%``, thousands commas,
+    white space and one sign or one pair of surrounding parentheses are removed
+    (``-$1,000.00``, ``(5)``, ``-.5%``): text the engine reads as a number, not a
+    date."""
+    bare = "".join(ch for ch in text if ch not in _NUMBER_DECORATION and not ch.isspace())
+    if bare[:1] in "+-" and bare:
+        bare = bare[1:]
+    elif bare.startswith("(") and bare.endswith(")"):
+        bare = bare[1:-1]
+    return _UNSIGNED_NUMBER.fullmatch(bare) is not None
 
 
 def _before_march_1900(text: str) -> bool:

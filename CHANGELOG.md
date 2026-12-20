@@ -59,12 +59,17 @@ schema is a versioned public contract.
   date function reads that text as a date in the same leap-year region. And any
   value calc sets as text (in a Text cell, or a General cell value that stays text)
   that is not a plain number is refused by name when the engine reads it as a date
-  before 1 March 1900: calc asks the engine, evaluating `=DATEVALUE(A1)` (refused
-  below 61) and `=A1+0` (refused below 0) with the text in a scratch cell, rather
-  than matching date shapes. Before, text the engine read as an early date gave
-  wrong numbers with status `ok` (`+1/15/1900`: DATEDIF 44984 where Excel gives
-  44985; `Dec-31-1899`: DATEDIF 44999 where Excel gives `#VALUE!`). Other text is
-  left as it was.
+  before 1 March 1900: calc asks the engine, evaluating `=DATEVALUE(A1)` and `=A1+0`
+  with the text in a scratch cell, rather than matching date shapes. It refuses the
+  value when `DATEVALUE` gives a number below 61, or when the text is not
+  number-like and `A1+0` gives a whole number below 61. Number-like text (a number
+  once currency symbols, `%`, thousands commas, white space and one sign or
+  surrounding parentheses are removed, such as `-$1,000.00` or `5%`) never goes
+  through the `A1+0` check, and `12:00` (0.5) is kept. Before, text the engine read
+  as an early date gave wrong numbers with status `ok` (`+1/15/1900`: DATEDIF 44984
+  where Excel gives 44985; `Dec-31-1899`: DATEDIF 44999 where Excel gives
+  `#VALUE!`). Other text is left as it was. Known gap: text Excel reads as a date
+  but the engine does not (`Jan 1900`) is not refused and stays text.
 
 ## [0.8.5] - 2026-12-20
 

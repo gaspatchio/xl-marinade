@@ -236,9 +236,11 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   error values, numbers outside Excel's range and ISO dates before 1900-03-01
   (in a Text cell too) are errors naming the policy and field; so is any value
   set as text that is not a plain number when the engine reads it as a date
-  before 1 March 1900 (calc evaluates `=DATEVALUE(A1)`, refused below 61, and
-  `=A1+0`, refused below 0, on the text; no shape list); ids like `123-45-6789`
-  stay text.
+  before 1 March 1900 (calc evaluates `=DATEVALUE(A1)`, refused below 61, and,
+  for text that is not number-like such as `-$1,000.00` or `5%`, `=A1+0`,
+  refused when a whole number below 61; no shape list). Text Excel reads as a
+  date but the engine does not (`Jan 1900`) is not refused. Ids like
+  `123-45-6789` stay text.
   Also errors: a CSV row wider than its header (or a value under an unnamed
   column), a repeated JSON key, two fields
   (or two check outputs) on one cell, and a field no formula can read (the id

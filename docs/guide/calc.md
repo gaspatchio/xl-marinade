@@ -224,10 +224,15 @@ what is wrong, rather than a guess:
   text) that is not a plain number, when the engine reads it as a date before 1 March
   1900. Calc asks the engine how it reads the text: it evaluates `=DATEVALUE(A1)` and
   `=A1+0` with the text in a scratch cell, and refuses the value when `DATEVALUE`
-  gives a number below 61 or `A1+0` a number below 0. It does not keep a list of date
-  shapes. Other text stays as it was, including text the engine reads only as a small
-  number (`5%`, `$5` or `12:00` in a Text cell). A plain number (`5`, `1899`) is never
-  refused this way.
+  gives a number below 61, or when the text is not number-like and `A1+0` gives a
+  whole number below 61 (a date reads as a whole number; `12:00`, 0.5, is kept).
+  Number-like text is text that is a number once currency symbols (`$ € £ ¥`), `%`,
+  thousands commas, white space and one sign or one pair of surrounding parentheses
+  are removed (`5%`, `-$1,000.00`, `(5)`); it never goes through the `A1+0` check.
+  Calc does not keep a list of date shapes. Other text stays as it was. A plain
+  number (`5`, `1899`) is never refused this way. Known gap: text Excel reads as a
+  date but the engine does not (`DATEVALUE` and `A1+0` both give `#VALUE!`, as for
+  `Jan 1900`, which Excel reads as 1 January 1900) is not refused and stays text.
 
 A number below 61 (1 March 1900) set into a cell that a formula passes directly as a
 date argument (`YEAR(Inputs!B1)`, `DATEDIF(Inputs!B1,Inputs!B2,"d")`, `EDATE`,

@@ -208,8 +208,8 @@ _GENERAL_ADVICE = r"give the serial number instead"
     "raw",
     [
         # Each gave a wrong number with status ok when only regex-matched shapes were
-        # refused: DATEVALUE(A1) reads it as a number below 61, or A1+0 below 0
-        # (Dec-1-1899 is -29, Jan-1-1001 far below).
+        # refused: DATEVALUE(A1) reads it as a number below 61, or A1+0 as a whole
+        # number below 61 (Dec-1-1899 is -29, Jan-1-1001 far below).
         "Dec-31-1899",
         "Dec/31/1899",
         "Dec-1-1899",
@@ -289,7 +289,7 @@ def test_text_the_engine_does_not_read_as_a_number_is_unchanged(raw: str, genera
         ("1234.5", False, 1234.5),
         ("1234.5", True, "1234.5"),
         # Read as 1 March 1900 (serial 61) or later.
-        # Read only as a small number (=A1+0), never as a date: kept in a Text cell.
+        # Number-like, or read by =A1+0 as a fraction (12:00 is 0.5): no date, kept.
         ("5%", True, "5%"),
         ("$5", True, "$5"),
         ("12:00", True, "12:00"),
@@ -303,6 +303,65 @@ def test_text_the_engine_does_not_read_as_a_number_is_unchanged(raw: str, genera
 def test_plain_numbers_and_later_dates_are_unchanged(raw: str, text: bool, want: object) -> None:
     got = coerce_input(raw, text)
     assert got == want and type(got) is type(want)
+
+
+_EARLY = r"is before 1900-03-01"
+
+
+@pytest.mark.parametrize(
+    ("raw", "text"),
+    [
+        # =A1+0 reads each as a whole number from 0 to 60 (DATEVALUE gives an error):
+        # 1.5.1900 is 6, 1900.02.28 60, Jan.01.1900 2, 12.31.1899 1, 12/30/1899 and
+        # Dec-30-1899 0. Left as text, they gave wrong numbers with status ok.
+        ("1.5.1900", True),
+        ("1900.02.28", True),
+        ("Jan.01.1900", True),
+        ("12.31.1899", True),
+        ("12/30/1899", True),
+        ("Dec-30-1899", True),
+        ("12/30/1899", False),
+        ("12-30-1899", False),
+        ("12.30.1899", False),
+        ("12.31.1899", False),
+        ("1899.12.31", False),
+        ("1899/12/30", False),
+        ("1899.12.30", False),
+    ],
+)
+def test_text_plus_zero_reads_as_a_whole_number_below_61_is_refused(raw: str, text: bool) -> None:
+    with pytest.raises(CalcInputError, match=_EARLY):
+        coerce_input(raw, text)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "-1,000",
+        "-1,000.50",
+        "-1,234,567",
+        "-$1,000.00",
+        "-5$",
+        "$-5",
+        "-€5",
+        "-.5%",
+        "-5 %",
+        "-1e3%",
+        "-$5",
+        "-5%",
+        "5%",
+        "$5",
+        "(5)",
+    ],
+)
+def test_number_like_text_is_never_refused_as_early(raw: str) -> None:
+    # Number-like (a number once currency, %, thousands commas, white space and one
+    # sign or parentheses go): =A1+0 reads a number, not a date, so a Text cell keeps
+    # it, and a General cell refuses it by the locale rule as before.
+    assert coerce_input(raw, True) == raw
+    with pytest.raises(CalcInputError) as caught:
+        coerce_input(raw, False)
+    assert not re.search(_EARLY, str(caught.value))
 
 
 def test_a_general_cell_keeps_its_earlier_refusal_for_3_1_1900() -> None:
