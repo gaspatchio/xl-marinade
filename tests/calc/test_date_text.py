@@ -373,3 +373,22 @@ def test_a_sibling_reading_a_real_date_does_not_vouch_for_a_rewrite(
     )
     assert (got["B1"]["status"], float(got["B1"]["value"])) == ("unverified_path", 2023.0)
     assert got["B2"]["status"] == "ok", got["B2"]
+
+
+@pytest.mark.parametrize(
+    "formula",
+    ["COUNTIF(D1:D2,YEAR(A1))", "SUMIF(D1:D2,YEAR(A1))", "ISNUMBER(YEAR(A1))*1"],
+)
+def test_a_call_whose_error_could_be_hidden_is_not_rewritten(
+    make_book: Book, tmp_path: Path, formula: str
+) -> None:
+    """Excel in a locale that does not read "mei" gives #VALUE! for YEAR; as a COUNTIF
+    criterion that matches nothing (0), so the stored 0 settles nothing. The call is
+    left to the engine, which gives the same error, and the result is never 2023-based."""
+    got = _run(
+        make_book,
+        tmp_path,
+        {"A1": "1 mei 2023", "D1": F("=Inputs!B1", 4), "D2": 7, "B1": F(f"={formula}", 0)},
+        "id,x\n1,2023\n",
+    )
+    assert got["B1"]["value"] in ("0.0", "0", "FALSE"), got["B1"]

@@ -9,8 +9,8 @@ both get that argument as ISO text instead.
 
 Every reading accepted here has one date, so a locale that reads the text differently
 does not read it at all: Excel gives ``#VALUE!``. That error reaches the cell's stored
-value unless an error-catching function sits around the call, so such calls are left
-alone, and the trust run checks every rewritten cell against the value Excel stored.
+value only when every function around the call passes errors on, so only such calls
+are swapped, and the trust run checks every rewritten cell against the value Excel stored.
 A rewrite in a branch the stored inputs do not take is probed like any other branch.
 """
 
@@ -204,29 +204,33 @@ def replace_date_args(formula: str, swaps: dict[str, str]) -> str:
     return formula
 
 
-# Functions that turn an error into a value. Excel in a locale that does not read the
-# date text gives #VALUE!; under one of these the cell's stored value need not show it,
-# so the trust run could not catch a reading Excel did not make.
-_GUARDS = frozenset(
+# Functions that pass an error in any argument they evaluate on to their result. Excel
+# in a locale that does not read the date text gives #VALUE!; a swap is made only when
+# every function around the date call is one of these (or a date function), so that
+# error would reach the cell's stored value and the trust run would see the difference.
+# Anything else may turn it into a value (IFERROR, ISNUMBER, COUNTIF criteria...).
+_PASS_ERRORS = frozenset(
     {
-        "IFERROR",
-        "IFNA",
-        "ISERROR",
-        "ISERR",
-        "ISNA",
-        "ISNUMBER",
-        "ISTEXT",
-        "ISNONTEXT",
-        "ISLOGICAL",
-        "ISBLANK",
-        "ISREF",
-        "TYPE",
-        "ERROR.TYPE",
-        "AGGREGATE",
-        "COUNT",
-        "COUNTA",
-        "N",
-        "T",
+        "IF",
+        "CHOOSE",
+        "AND",
+        "OR",
+        "NOT",
+        "SUM",
+        "PRODUCT",
+        "MAX",
+        "MIN",
+        "AVERAGE",
+        "ROUND",
+        "ROUNDUP",
+        "ROUNDDOWN",
+        "INT",
+        "TRUNC",
+        "ABS",
+        "MOD",
+        "DATE",
+        "TEXT",
+        *DATE_ARGS,
     }
 )
 
@@ -241,11 +245,12 @@ def _ref_cell(graph: WorkbookGraph, cell: CellRef, ref: str) -> CellRef | None:
 
 def _date_refs(node: ASTNode, guarded: bool = False) -> Iterator[tuple[str, bool]]:
     """Each reference that is a date argument of a :data:`DATE_ARGS` call, and whether
-    an error-catching function (:data:`_GUARDS`) encloses it."""
+    a function that may turn an error into a value (not in :data:`_PASS_ERRORS`)
+    encloses the call."""
     if isinstance(node, FunctionNode):
         name = function_name(node.name)
         positions = DATE_ARGS.get(name, frozenset())
-        inner = guarded or name in _GUARDS
+        inner = guarded or name not in _PASS_ERRORS
         for i, arg in enumerate(node.args):
             if i in positions and isinstance(arg, RefNode):
                 yield arg.ref, guarded
@@ -265,8 +270,9 @@ def date_text_swaps(
 
     A reference qualifies when it points at one constant text cell that is not an input
     (an input changes per policy) or a cell of an array formula's range (the graph must
-    hold the arrays already) and that :func:`read_date_text` reads, and no use of
-    it as a date argument in the formula sits under an error-catching function.
+    hold the arrays already) and that :func:`read_date_text` reads, and every use of it
+    as a date argument sits only under functions that pass errors on
+    (:data:`_PASS_ERRORS`).
     """
     out: dict[CellRef, dict[str, str]] = {}
     moving = set(inputs)

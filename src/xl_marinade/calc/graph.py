@@ -518,7 +518,7 @@ class WorkbookGraph:
         if cell not in self._formula:
             raise KeyError(f"{cell.a1()} holds no formula")
         self._formula[cell] = text
-        self._family[cell] = f"{cell.sheet}|{cell.a1()}|{text}"
+        self._family[cell] = f"{cell.a1()}|date text"
 
     def formula_cells(self) -> list[CellRef]:
         """Every formula cell, sorted: cells holding a formula, and every other cell of

@@ -14,8 +14,9 @@ schema is a versioned public contract.
   date function's argument is a constant cell whose text can mean only one date (a
   month name in English or Dutch with a four-digit year, or numbers with a
   four-digit year and a day over 12), the engine now reads it as that date, and the
-  trust run checks every such cell against the value Excel stored. Calls under an
-  error-catching function such as `IFERROR` are left alone. Date text with
+  trust run checks every such cell against the value Excel stored. Only calls whose
+  surrounding functions pass errors on are converted (not under `IFERROR` or a
+  `COUNTIF` criterion, for example). Date text with
   two readings (`01-02-2023`), no four-digit year, in arithmetic or in an input cell
   is still refused, and the reason now names the text and says how to enter it.
   Reported by Klaas Stijnen.
