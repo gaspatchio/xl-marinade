@@ -30,7 +30,7 @@ pip install 'xl-marinade[calc]'
 | Option | File | What it holds |
 |---|---|---|
 | `WORKBOOK` | `.xlsx` / `.xlsm` | The model, saved by Excel so it carries stored values. |
-| `--policies` | `policies.csv` | One row per input set. An id column plus one column per mapped field. UTF-8 (save from Excel as "CSV UTF-8"). Values are read exactly as written, spaces included; ids stay text and lose surrounding spaces, also where the id is mapped to a cell. A blank value (empty or only spaces), a duplicate id, a duplicate column name or a row with more values than the header has names (an unquoted `250,000`) is an error, and so is a value under a column with no name. Columns with no name (the empty trailing columns some exports add) are ignored while they are empty, and so are empty values past the last column. |
+| `--policies` | `policies.csv` | One row per input set. An id column plus one column per mapped field (one per period for a range field: `prem[1]`, `prem[2]`, ...). UTF-8 (save from Excel as "CSV UTF-8"). Values are read exactly as written, spaces included; ids stay text and lose surrounding spaces, also where the id is mapped to a cell. A blank value (empty or only spaces), a duplicate id, a duplicate column name or a row with more values than the header has names (an unquoted `250,000`) is an error, and so is a value under a column with no name. Columns with no name (the empty trailing columns some exports add) are ignored while they are empty, and so are empty values past the last column. |
 | `--map` | `map.json` | Which cell or defined name each field sets. |
 | `--outputs` | repeatable | Output cells, ranges or defined names (`'Results!B5:B64'`). Ranges expand to cells. |
 | `--variables` | `vars.json` | Optional. Named output variables for `rows.csv`. |
@@ -43,11 +43,11 @@ last one.
 ### Targets
 
 `--outputs` and `vars.json` take a cell (`Inputs!C3`), a range (`Proj!C11:C130`) or
-a defined name. `map.json` fields and the output and selector entries of `check.json`
-take a single cell, or a defined name over one; a range is refused with the number of
-cells it covers. To feed a vector, such as a premium by year, map one field per cell
-and give each its own column in `policies.csv`; to check one, list each cell with its
-own results column. The `sheet` entries of `check.json` take a sheet name, in any case. Sheet names and defined names ignore case letter by
+a defined name. A `map.json` field takes a single cell, or a defined name over one, or
+a range written as an object (see [range fields](#range-fields-vectors)); a range given
+as a plain string is refused with the number of cells it covers. A `check.json` output
+takes a cell, or a range with a run of results columns (`"Proj!C3:C7": "C:G"`). The
+`check.json` selector takes a single cell. The `sheet` entries of `check.json` take a sheet name, in any case. Sheet names and defined names ignore case letter by
 letter, as in Excel (`Straße` and `Strasse` stay two names), and names may use letters
 of any script (`Ärger`, `税率`). A file that defines two names differing only in case,
 which Excel itself does not allow, has a target naming them refused as ambiguous.
@@ -105,6 +105,74 @@ did not request is accepted. `run.json` records, under
 
 Before each input set, every mapped input is reset to its stored value. A value outside
 the cell's data-validation list refuses that input set's outputs.
+
+#### Range fields (vectors)
+
+An input that holds one value per period, such as a premium schedule by year, a sum
+assured schedule or a fund split, is written with the `vars.json` vocabulary:
+
+```json
+{
+  "id_field": "id",
+  "fields": {
+    "rate": "Inputs!B1",
+    "prem": {"range": "Inputs!B3:B7", "period_start": 1}
+  }
+}
+```
+
+`policies.csv` then has one column per period, numbered from `period_start`:
+
+```
+id,rate,prem[1],prem[2],prem[3],prem[4],prem[5]
+A,0.10,200,210,220,230,240
+```
+
+The range becomes one input per cell: `prem[1]` sets `Inputs!B3`, `prem[2]` sets
+`Inputs!B4`, and so on. Each cell is then an ordinary input, with every check above:
+it is reset to its stored value before each input set, it is checked against its own
+dropdown list, it must hold a constant, and it must be read by a formula. `run.json`
+records each cell under `inputs` (`prem[1]`, ... with `vector` and `period`) and each
+range field under `vectors` (`range`, `period_start`, `periods`, `cells`, `blank`).
+Statuses stay per output cell; `results.csv`, `rows.csv` and `paths.csv` do not change.
+
+Setting only the first cell of a range would leave the others at their stored values.
+The trust run reproduces those stored values, so nothing would notice: a 5-year
+schedule stored at 100 a year, set to 200 a year, would total 660 with status `ok`
+instead of 1,100. So every cell of the range is set, and each of these is an error
+that names the field and the cell:
+
+- a 2-D range, or a name whose areas lie on more than one sheet (the same rule as
+  `vars.json`);
+- a missing period column (`prem[5]` when the range has 5 cells from period 1);
+- an extra period column (`prem[6]`, or `prem[0]` when periods start at 1): it would set
+  nothing, so it is refused rather than ignored. A bare `prem` column, or a period
+  written `prem[01]` or `prem[x]`, is refused too;
+- a cell of the range that holds a formula or lies in an array formula's range;
+- a cell of the range that no formula reads. This catches a range one row off, which
+  would put each value one period late;
+- a cell of the range that another field sets too (checked cell by cell, against
+  one-cell fields and other ranges alike);
+- a cell inside a merged cell other than its top-left cell. Excel keeps a merge's value
+  only in its top-left cell, so a value set into another cell of the merge is one Excel
+  could never hold. This applies to one-cell fields too;
+- a blank value, as for a one-cell field, unless the field opts in.
+
+A policy whose term is shorter than the range leaves the later periods blank. Say what
+a blank means with `"blank"` on the field:
+
+- `"blank": "stored"`: the cell keeps the value the workbook stores;
+- `"blank": "clear"`: the cell is cleared for that input set.
+
+```json
+"prem": {"range": "Inputs!B3:B7", "period_start": 1, "blank": "clear"}
+```
+
+There is no default, because the two give different numbers and neither is safe to
+assume. The opt-in applies to a blank cell of a `check.json` input table for that field
+too, and `run.json` records it under `vectors`. A name for a range field must not hold
+`[` or `]`, and a one-cell field may not have the name of one of its columns
+(`prem[2]`).
 
 Values are converted the way Excel converts what is typed into the cell, by the type of
 the value the cell holds:
@@ -206,7 +274,14 @@ batch-results sheet, so the trust run can recalculate those input sets too and c
 ```
 
 `results.outputs` maps an output cell to the results-sheet column holding its stored value
-per input set; two outputs that resolve to one cell are an error. `inputs` has exactly one
+per input set; two outputs that resolve to one cell are an error. A range output, such
+as a cash-flow row by projection year, takes a run of columns written left to right:
+`{"Proj!C3:C7": "C:G"}` compares `Proj!C3` with column C, `Proj!C4` with column D, and so
+on. A range field in `inputs.table.fields` uses the same form (`{"prem": "C:G"}`). The
+run must have exactly as many columns as the range has cells; a run of another length,
+one written right to left (`G:C`), a single column for a range, a run for a single cell
+and a 2-D range are each an error that names the output (or field) and its cells, since
+pairing a cell with another period's column would compare the wrong numbers. `inputs` has exactly one
 of `table` (a column per `map.json` field) or `selector` (a single cell, e.g.
 `"Control!C4"`, that picks the input set by id; it may be a mapped field's cell too). Only
 input sets the engine reproduced count towards the exercised paths.
@@ -287,7 +362,7 @@ All in the `-o` directory, UTF-8, `\n` line endings, no timestamps.
 | `rows.csv` | With `--variables`: `policy`, `variable`, `period`, `value`, `status`, `reasons`. |
 | `paths.csv` | `policy_id`, `cell`, `family`, `kind`, `ordinal`, `outcome`, `exercised`. The branch or lookup edge each policy took, in the cells that fed its outputs: through the cells its dynamic references landed on for that policy, not the cell an `OFFSET` starts from or where it landed with the stored inputs; `ordinal` tells apart several probes of one kind in one cell; `exercised` is `true` when the trust run took it too. |
 | `trust_report.json` | `formula_cells`, `checked`, `reproduced`, `share`, `failures`, `failure_roots` (the failures where a chain starts, each with `cell`, `kind`, `detail` and `inherited_by`, the number of failing cells downstream of it; most first), `refused_patterns`, `settings` (with `settings.refused`), `held_external_links`, `check_against` (`input_sets`, and `mismatches` with `input_set`, `cell`, `detail`, `stored`, `computed`, `relative_difference`), `probes_unplaced` (probes that could not be placed, for any reason) and `probes_over_cap` (those left out only because `--probe-cap` was reached). |
-| `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, and per map field (`inputs`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it). |
+| `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, per map field (`inputs`, one entry per cell of a range field, such as `prem[1]`, with its `vector` and `period`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it), and per range field (`vectors`) its `range`, `period_start`, number of `periods`, `cells` and `blank` opt-in. |
 
 `marinade values` writes `rows.csv` and `run.json` (variables only). Its rows carry status
 `stored`, and the policy is `stored`, or the stored value of the id field (`id_field`,

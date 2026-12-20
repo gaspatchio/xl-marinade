@@ -7,6 +7,26 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Added
+- **`marinade calc` takes vector inputs and checks vector outputs (#79).** A
+  `map.json` field can be a range, written as in `vars.json`:
+  `"prem": {"range": "Inputs!B3:B7", "period_start": 1}`, with one `policies.csv`
+  column per period (`prem[1]` .. `prem[5]`). The range becomes one input per cell,
+  so every cell is reset between input sets, checked against its dropdown list,
+  moved for the probes and scanned for input-dependent lookups like any one-cell
+  field. Setting only the first cell would leave the other periods at their stored
+  values, which the trust run reproduces: a wrong number with status `ok`. So each of
+  these is refused, naming the field and the cell: a 2-D range or one over several
+  sheets, a missing or an extra period column, a cell holding a formula or in an
+  array formula's range, a cell no formula reads (a range one row off), a cell
+  another field sets, and a blank value. A field opts in to blanks with
+  `"blank": "stored"` (keep the workbook's value) or `"blank": "clear"`, recorded in
+  `run.json`, which also gains `vectors` and per-cell `inputs` entries. In
+  `check.json`, a range output takes a left-to-right run of as many results
+  columns (`"Proj!C3:C7": "C:G"`), and so does a range field in `inputs.table`.
+  An input mapped inside a merged cell, other than at its top-left cell, is now
+  refused too, for one-cell fields as well: Excel holds a merge's value only there.
+
 ## [0.8.5] - 2026-12-20
 
 Two fixes to the experimental `marinade calc`, so date labels built by formulas and

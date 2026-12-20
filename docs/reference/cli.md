@@ -124,10 +124,10 @@ marinade calc [OPTIONS] WORKBOOK
 | Flag | Description | Default |
 |---|---|---|
 | `--policies FILE` | Policies CSV, one row per input set. Required. | |
-| `--map FILE` | `map.json`: field to cell or name, plus `id_field`. Required. | |
+| `--map FILE` | `map.json`: field to cell or name, plus `id_field`. A vector input is a range field, `{"range": "Inputs!B3:B7", "period_start": 1}`, with one `policies.csv` column per period (`prem[1]`, ...); every cell is set, and a missing or extra period column, a 2-D range, a formula, unread or merged cell, or a blank value without `"blank": "stored"` or `"clear"` is an error. Required. | |
 | `--outputs TEXT` | Output cell, range or name (`'Sheet'!Name` for a sheet's own name); repeat for several. | |
 | `--variables FILE` | `vars.json`: named variables for `rows.csv`; `period_start` required on every range. | |
-| `--check-against FILE` | `check.json`: stored results for other input sets, to widen the trust run. | |
+| `--check-against FILE` | `check.json`: stored results for other input sets, to widen the trust run. A range output (or range field in the input table) takes a left-to-right run of as many columns, `"Proj!C3:C7": "C:G"`. | |
 | `--ir FILE` | Reuse this IR database (must match the workbook and be extracted with 0.8.1 or later). | extract afresh |
 | `--as-of TEXT` | Valuation date `YYYY-MM-DD`; replaces `TODAY`/`NOW`. | unset (those cells are refused) |
 | `--tolerance FLOAT` | Numeric comparison tolerance, relative or absolute. | `1e-09` |

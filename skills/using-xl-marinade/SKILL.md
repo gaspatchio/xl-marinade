@@ -203,11 +203,17 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
 
 - **Files in.** `policies.csv` (id column + one column per field), `map.json`
   (`{"id_field": "policy", "fields": {"age": "Inputs!C3"}}`; targets must be
-  single constant cells: map one field per cell for a vector), `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
+  single constant cells, or a vector as a range field
+  `{"prem": {"range": "Inputs!B3:B7", "period_start": 1}}` with one policies
+  column per period, `prem[1]`..`prem[5]`; every cell is set and checked as a
+  one-cell field, and a missing/extra period column, a 2-D range, a formula,
+  unread or merged cell, or a blank without `"blank": "stored"`/`"clear"` is
+  refused), `vars.json` (`{"prem": {"range": "Proj!C11:C130", "period_start": 0}}`
   or `{"npv": {"cell": "Summary!B4"}}`). **`period_start` is required on every
   range, no default; periods count from it.** `check.json` names stored results
-  for other input sets (results sheet + id column + output-to-column map, and an
-  input `table` or a `selector` cell) so the trust run covers more paths.
+  for other input sets (results sheet + id column + output-to-column map, a
+  range output taking a left-to-right column run such as `"Proj!C3:C7": "C:G"`,
+  and an input `table` or a `selector` cell) so the trust run covers more paths.
   Targets are cells, ranges or defined names, in any case; a sheet's own
   (sheet-scoped) name is written `'Sheet'!Name`, and a bare name that a sheet
   also defines is refused as ambiguous. A whole column (`Calc!B:B`) covers the
