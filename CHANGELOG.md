@@ -27,6 +27,16 @@ schema is a versioned public contract.
   An input mapped inside a merged cell, other than at its top-left cell, is now
   refused too, for one-cell fields as well: Excel holds a merge's value only there.
 
+### Fixed
+- **`marinade calc` sets a policy value the way Excel reads typing: by the cell's
+  number format.** It decided by the value the cell held, so `200` typed over a
+  placeholder `-` stayed text and dropped out of `SUM` and `COUNT` with status `ok`,
+  and `200` typed into an empty cell formatted Text became a number. Calc now reads
+  each input cell's number format from the workbook: a cell formatted Text takes the
+  value as written, and any other cell reads it as a General cell does (a number, an
+  ISO date, `TRUE`/`FALSE`, or text). A number cell no longer refuses other text; it
+  keeps it as text, as Excel does.
+
 ## [0.8.5] - 2026-12-20
 
 Two fixes to the experimental `marinade calc`, so date labels built by formulas and

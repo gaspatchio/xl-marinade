@@ -36,6 +36,7 @@ from xl_marinade.calc.engine import (
     quiet_native_output,
 )
 from xl_marinade.calc.fixed import FixedCells
+from xl_marinade.calc.formats import text_formatted
 from xl_marinade.calc.formula_ast import ERROR_CODES
 from xl_marinade.calc.graph import ListItems, StoredValue, WorkbookGraph, open_graph
 from xl_marinade.calc.merges import merged_ranges
@@ -211,49 +212,42 @@ class CalcResult:
 # -- input values --------------------------------------------------------------
 
 
-def coerce_input(raw: str, stored: StoredValue) -> float | str | bool:
+def coerce_input(raw: str, text_format: bool) -> float | str | bool:
     """Convert a policy value as Excel converts what is typed into the target cell.
 
-    The target's stored type decides:
+    The cell's number format decides, not the value it holds:
 
-    - a number cell takes a plain ASCII decimal (optional sign, digits, optional
-      fraction and exponent) or an ISO ``YYYY-MM-DD`` date as its Excel 1900 serial;
-    - a boolean cell takes ``TRUE``/``FALSE`` in any case;
-    - a text cell takes the text as written, less one leading apostrophe (Excel's
-      entry prefix);
-    - a cell the workbook saved empty takes an ISO date as its serial, ``TRUE``/``FALSE``
-      as a boolean, a plain decimal as a number, and any other text as text.
+    - a cell formatted Text (``@``) takes the text as written, less one leading
+      apostrophe (Excel's entry prefix);
+    - any other cell reads it as typing into a General cell: an ISO ``YYYY-MM-DD`` date
+      as its Excel 1900 serial, ``TRUE``/``FALSE`` (any case) as a boolean, a plain
+      ASCII decimal (optional sign, digits, optional fraction and exponent) as a
+      number, and any other text as text. So ``200`` typed over a placeholder ``-``
+      is the number 200, and ``5`` typed into a boolean cell is the number 5.
 
     Raises:
-        CalcInputError: for a value that does not fit a number or boolean cell; on a
-            number or empty cell, for a spelling whose meaning depends on the locale
-            (``5%``, ``1,000``, ``$100``, ``(100)``, digits other than 0-9, a date not
-            written ``YYYY-MM-DD``, a time), a leading apostrophe, an error value, a
-            number outside Excel's range, and an ISO date before 1900-03-01.
+        CalcInputError: on a cell not formatted Text, for a spelling whose meaning
+            depends on the locale (``5%``, ``1,000``, ``$100``, ``(100)``, digits other
+            than 0-9, a date not written ``YYYY-MM-DD``, a time), a leading apostrophe,
+            an error value, a number outside Excel's range, and an ISO date before
+            1900-03-01.
     """
+    if text_format:
+        # Excel's entry prefix: '123 typed into a cell holds the text 123.
+        return raw[1:] if raw.startswith("'") else raw
     # Excel's entry ignores ordinary spaces around a number, date or boolean, not other
     # white space (a non-breaking space makes the entry text).
     text = raw.strip(" ")
-    if isinstance(stored, bool):
-        upper = text.upper()
-        if upper not in (_TRUE, _FALSE):
-            raise CalcInputError(f"{raw!r} is not TRUE or FALSE")
-        return upper == _TRUE
-    if isinstance(stored, str):
-        # Excel's entry prefix: '123 typed into a cell holds the text 123.
-        return raw[1:] if raw.startswith("'") else raw
     if _ISO_DATE.fullmatch(text):
         return _iso_serial(raw, text)
-    if stored is None and text.upper() in (_TRUE, _FALSE):
+    if text.upper() in (_TRUE, _FALSE):
         return text.upper() == _TRUE
     if _PLAIN_NUMBER.fullmatch(text):
         return _excel_number(raw, text)
     spelling = _locale_spelling(text)
     if spelling is not None:
         raise CalcInputError(f"{raw!r} is {spelling}")
-    if stored is None:
-        return raw
-    raise CalcInputError(f"{raw!r} is not a number")
+    return raw
 
 
 def _iso_serial(raw: str, text: str) -> float:
@@ -873,6 +867,8 @@ class _Session:
     """The range fields, by name; their cells are in ``inputs`` as ``prem[1]``, ..."""
     blank: dict[str, str] = field(default_factory=dict)
     """Per input (``prem[3]``) of a range field with a ``"blank"`` opt-in, the opt-in."""
+    text_cells: frozenset[CellRef] = frozenset()
+    """The inputs formatted as Text: they take a policy value as text, as written."""
 
     def reset(self) -> None:
         """Put every mapped input (and the selector) back to its stored value."""
@@ -887,7 +883,7 @@ class _Session:
     def converted(self, cell: CellRef, raw: str) -> float | str | bool | None:
         """``raw`` as it would be set into ``cell``; None when it does not convert."""
         try:
-            return coerce_input(raw, self.graph.stored(cell))
+            return coerce_input(raw, cell in self.text_cells)
         except CalcInputError:
             return None
 
@@ -906,7 +902,7 @@ class _Session:
 
     def set_input(self, cell: CellRef, raw: str, what: str) -> None:
         try:
-            value = coerce_input(raw, self.graph.stored(cell))
+            value = coerce_input(raw, cell in self.text_cells)
         except CalcInputError as exc:
             raise CalcInputError(f"{what} ({cell.a1()}): {exc}") from exc
         self.engine.set_value(cell, value)
@@ -1468,6 +1464,7 @@ def calc(req: CalcRequest) -> CalcResult:
                 if vector.field.blank is not None
                 for column in vector.columns()
             },
+            text_formatted(req.workbook, resets),
         )
         mismatches: dict[CellRef, _Mismatches] = {}
         check_record: dict[str, Any] | None = None

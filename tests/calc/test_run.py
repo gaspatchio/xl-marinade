@@ -259,8 +259,9 @@ def test_uncoercible_value_outside_dropdown_refuses_only_that_policy(
 def test_uncoercible_allowed_value_is_an_input_error(make_book: Book, tmp_path: Path) -> None:
     book = make_book("numdd2", {"Inputs": {"B1": 40}, "Calc": {"B1": F("=Inputs!B1*2", 80)}})
     imap = {"id_field": "id", "fields": {"age": "Inputs!B1"}}
-    with pytest.raises(CalcInputError, match="not a number"):
-        calc(_req(tmp_path, book, "id,age\n1,X\n", imap=imap, outputs=["Calc!B1"]))
+    # "X" is text in Excel (typed into a General cell); "5%" depends on the locale.
+    with pytest.raises(CalcInputError, match="percent"):
+        calc(_req(tmp_path, book, "id,age\n1,5%\n", imap=imap, outputs=["Calc!B1"]))
 
 
 def _check_book(make_book: Book, name: str, stored_140: float) -> Path:
@@ -489,15 +490,16 @@ def test_stale_outputs_are_removed(make_book: Book, tmp_path: Path) -> None:
 
 
 def test_coerce_input() -> None:
-    assert coerce_input("2020-01-01", 1.0) == 43831.0
-    assert coerce_input("12.5", 3.0) == 12.5
+    # The second argument is "the cell is formatted Text"; Excel reads typing by format.
+    assert coerce_input("2020-01-01", False) == 43831.0
+    assert coerce_input("12.5", False) == 12.5
     assert coerce_input("true", False) is True
-    assert coerce_input("FALSE", True) is False
-    assert coerce_input("007", "x") == "007"
+    assert coerce_input("FALSE", False) is False
+    assert coerce_input("007", True) == "007"
+    assert coerce_input("007", False) == 7.0
+    assert coerce_input("abc", False) == "abc"
     with pytest.raises(CalcInputError):
-        coerce_input("abc", 1.0)
-    with pytest.raises(CalcInputError):
-        coerce_input("yes", True)
+        coerce_input("5%", False)
 
 
 # -- a --check-against mismatch refuses only the path that input set took ---------
@@ -662,8 +664,8 @@ def test_results_stream_to_disk_one_policy_at_a_time(
 def test_failed_policy_leaves_no_partial_results(make_book: Book, tmp_path: Path) -> None:
     book = make_book("partial", {"Inputs": {"B1": 40}, "Calc": {"B1": F("=Inputs!B1*2", 80)}})
     imap = {"id_field": "id", "fields": {"age": "Inputs!B1"}}
-    with pytest.raises(CalcInputError, match="not a number"):
-        calc(_req(tmp_path, book, "id,age\n1,50\n2,X\n", imap=imap, outputs=["Calc!B1"]))
+    with pytest.raises(CalcInputError, match="percent"):
+        calc(_req(tmp_path, book, "id,age\n1,50\n2,5%\n", imap=imap, outputs=["Calc!B1"]))
     out = tmp_path / "out"
     assert not any((out / name).exists() for name in ("results.csv", "rows.csv", "paths.csv"))
 

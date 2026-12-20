@@ -174,29 +174,34 @@ too, and `run.json` records it under `vectors`. A name for a range field must no
 `[` or `]`, and a one-cell field may not have the name of one of its columns
 (`prem[2]`).
 
-Values are converted the way Excel converts what is typed into the cell, by the type of
-the value the cell holds:
+Values are converted the way Excel converts what is typed into the cell. Excel decides by
+the cell's number format, not by the value the cell holds, and so does calc (it reads
+each input cell's format from the workbook: the cell's own, or its row's or column's for
+a cell the sheet does not list):
 
-- A number cell takes a plain decimal (`40`, `-1.5`, `.5`, `4e1`, `0042`) or an ISO date
-  (`2024-06-30`), which becomes its Excel serial (45473). Spaces around it are ignored,
-  as Excel ignores them when it enters a number; other white space, such as the
-  non-breaking space pasted text often carries, is refused by name.
-- A boolean cell takes `TRUE` or `FALSE`, in any case.
-- A text cell takes the text as written, spaces included (`"  A "` is four characters),
-  even when it looks like a number, less one leading apostrophe: Excel's entry prefix, so
-  `'123` sets the text `123`.
-- A cell the workbook saved empty takes an ISO date as its serial, `TRUE`/`FALSE` (any
-  case) as a boolean and a plain decimal as a number; any other text stays text.
+- A cell formatted Text (`@`) takes the value as written, spaces included (`"  A "` is
+  four characters), even when it looks like a number or a date, less one leading
+  apostrophe: Excel's entry prefix, so `'123` sets the text `123`.
+- Any other cell reads the value as Excel reads typing into a General cell, whatever it
+  held before: a plain decimal (`40`, `-1.5`, `.5`, `4e1`, `0042`) is a number, an ISO
+  date (`2024-06-30`) becomes its Excel serial (45473), `TRUE` or `FALSE` in any case is
+  a boolean, and any other text stays text (`abc`, `1_000`, `inf`). Spaces around a
+  number, date or boolean are ignored, as Excel ignores them; other white space, such
+  as the non-breaking space pasted text often carries, is refused by name.
 
-On a number cell or an empty one, these are errors that name the policy, the field and
+So `200` typed over a placeholder such as `-` is the number 200, which `SUM` and `COUNT`
+count, and `5` typed into a cell holding `TRUE` is the number 5. Keeping a number as text
+because the cell held text would drop it from every total without a word.
+
+On a cell not formatted Text, these are errors that name the policy, the field and
 what is wrong, rather than a guess:
 
 - spellings Excel reads by the locale's rules: `5%`, `1,000`, `1,5`, `1.234.567`,
   `$100`, `(100)`, `4 000`, digits other than 0-9 (`٤٠`, `１２３`), fractions (`1 1/2`),
   times and date-times (`12:30`, `3:2`, `2024-06-30T12:00`), and dates not written
   `YYYY-MM-DD`. Give a plain decimal or an ISO date instead;
-- a leading apostrophe (`'123`): Excel makes the rest text, which a number or empty
-  cell would not hold as calc reads it, so give the value without it;
+- a leading apostrophe (`'123`): Excel makes the rest text, so give the value without
+  it, or format the cell as Text;
 - error values such as `#N/A`;
 - numbers outside the range Excel accepts (`1e-400`, `1e400`);
 - ISO dates before 1900-03-01. Excel's 1900 date system counts a 29 February 1900 that
@@ -208,13 +213,10 @@ A date not written `YYYY-MM-DD` is text some locale reads as a date: digits join
 digits, or four from 1900), in day-month-year, month-day-year or year-month-day order
 (`30/06/2024`, `6/30/2024`, `30.06.2024`, `2024/06/30`), or two of them (`10-20`,
 `6/2024`, `2024-06`); or an English month name, in any case, with a day or year
-(`30-Jun-2024`, `June 30, 2024`, `Jun 2024`). Other text stays text on an empty cell,
-so ids and codes such as `123-45-6789`, `1234-5678` or `100-200` written into a blank
-display cell are kept as written.
-
-A number cell also refuses any other text (`1_000`, `abc`, `inf`, `nan`); on an empty
-cell those stay text, as in Excel. `--check-against` table values are set with the type
-they are stored with: a table cell holding `TRUE` sets a boolean.
+(`30-Jun-2024`, `June 30, 2024`, `Jun 2024`). Other text stays text, so ids and codes
+such as `123-45-6789`, `1234-5678` or `100-200` written into a display cell are kept as
+written. `--check-against` table values are set with the type they are stored with: a
+table cell holding `TRUE` sets a boolean.
 
 A number keeps every digit it is written with. Excel keeps 15 significant digits of a
 number typed into a cell and turns the rest to zeros (`1234567890123456789` becomes

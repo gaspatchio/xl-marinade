@@ -75,6 +75,8 @@ def make_book(tmp_path: Path) -> Callable[..., Path]:
         local_names: dict[tuple[str, str], str] | None = None,
         list_sources: list[tuple[str, str]] | None = None,
         merges: list[tuple[str, str]] | None = None,
+        number_formats: dict[str, str] | None = None,
+        column_formats: dict[tuple[str, str], str] | None = None,
     ) -> Path:
         wb = openpyxl.Workbook()
         wb.remove(wb.active)
@@ -114,6 +116,13 @@ def make_book(tmp_path: Path) -> Callable[..., Path]:
         # Merged cells, as (sheet, range): Excel keeps the value in the top-left cell.
         for sheet_name, rng in merges or []:
             wb[sheet_name].merge_cells(rng)
+        # Number formats, as {"Sheet!B6": "@"}: a cell's own style (an empty cell keeps
+        # it), and {("Sheet", "B"): "@"} for a whole column's style.
+        for target, code in (number_formats or {}).items():
+            sheet_name, _, ref = target.rpartition("!")
+            wb[sheet_name][ref].number_format = code
+        for (sheet_name, letter), code in (column_formats or {}).items():
+            wb[sheet_name].column_dimensions[letter].number_format = code
 
         path = tmp_path / f"{name}.xlsx"
         raw = tmp_path / f"{name}.raw.xlsx"
