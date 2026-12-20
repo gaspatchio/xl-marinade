@@ -89,6 +89,7 @@ class ReasonKind(StrEnum):
     not_checked_value = "not_checked_value"
     external_link_held = "external_link_held"
     input_outside_allowed_values = "input_outside_allowed_values"
+    input_date_unsupported = "input_date_unsupported"
 
 
 @dataclass(slots=True, frozen=True, order=True)
@@ -109,6 +110,7 @@ SEVERITY: dict[ReasonKind, Status] = {
     ReasonKind.refused_pattern: Status.REFUSED,
     ReasonKind.check_against_mismatch: Status.REFUSED,
     ReasonKind.input_outside_allowed_values: Status.REFUSED,
+    ReasonKind.input_date_unsupported: Status.REFUSED,
     ReasonKind.near_rounding_flip: Status.UNCERTAIN,
     ReasonKind.near_comparison: Status.UNCERTAIN,
     ReasonKind.not_checked_value: Status.UNCERTAIN,

@@ -208,6 +208,17 @@ what is wrong, rather than a guess:
   never was, so its serials before March 1900 are a day off the calendar, and it has no
   dates before 1900. Give the serial number instead.
 
+A number below 61 (1 March 1900), a cleared blank included (it reads as 0), set into a
+cell that a formula passes directly as a date argument (`YEAR(Inputs!B1)`,
+`DATEDIF(Inputs!B1,Inputs!B2,"d")`, `EDATE`, `EOMONTH`, `WEEKDAY`, `YEARFRAC`, `DAYS`,
+`NETWORKDAYS`, `WORKDAY` and the other date functions) refuses that input set for the
+outputs that formula feeds, with `input_date_unsupported` naming the cell and the value.
+Serials 1 to 60 are a day off the calendar in Excel's 1900 date system, and on serial 0
+the engine gives `#NUM!` where Excel computes. Enter a later date, or, for a range field,
+use `"blank": "stored"`. Only a reference to the cell itself, as the date argument, is
+found: a date that reaches a date function through another formula (`YEAR(Calc!C1)` where
+`Calc!C1` is `=Inputs!B1`) is not checked.
+
 A date not written `YYYY-MM-DD` is text some locale reads as a date: digits joined by
 `/`, `-` or `.` whose parts can be a day (1-31), a month (1-12) and a year (one or two
 digits, or four from 1900), in day-month-year, month-day-year or year-month-day order
@@ -486,7 +497,8 @@ Details worth knowing:
 
 `silently_wrong` (engine value differs from Excel's, no error), `engine_error`,
 `macro_function`, `unsupported_function`, `no_stored_value`, `refused_pattern`,
-`check_against_mismatch` and `input_outside_allowed_values` give `refused`.
+`check_against_mismatch`, `input_outside_allowed_values` and `input_date_unsupported`
+give `refused`.
 `near_rounding_flip`, `near_comparison` and `not_checked_value` give `uncertain`.
 `unexercised_branch`, `unexercised_lookup_edge` and `not_checked_path` give
 `unverified_path`. `external_link_held` is informational and leaves the status `ok`.

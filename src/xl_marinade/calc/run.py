@@ -27,7 +27,14 @@ from xl_marinade.calc.config import (
     load_variables,
     parse_outputs,
 )
-from xl_marinade.calc.date_text import date_text_swaps, read_date_text, replace_date_args
+from xl_marinade.calc.date_text import (
+    DATE_ARGS,
+    _date_refs,
+    _ref_cell,
+    date_text_swaps,
+    read_date_text,
+    replace_date_args,
+)
 from xl_marinade.calc.engine import (
     Engine,
     EngineValue,
@@ -37,7 +44,7 @@ from xl_marinade.calc.engine import (
 )
 from xl_marinade.calc.fixed import FixedCells
 from xl_marinade.calc.formats import text_formatted
-from xl_marinade.calc.formula_ast import ERROR_CODES
+from xl_marinade.calc.formula_ast import ERROR_CODES, parse_formula
 from xl_marinade.calc.graph import ListItems, StoredValue, WorkbookGraph, open_graph
 from xl_marinade.calc.merges import merged_ranges
 from xl_marinade.calc.models import (
@@ -869,6 +876,8 @@ class _Session:
     """Per input (``prem[3]``) of a range field with a ``"blank"`` opt-in, the opt-in."""
     text_cells: frozenset[CellRef] = frozenset()
     """The inputs formatted as Text: they take a policy value as text, as written."""
+    date_reads: dict[CellRef, list[CellRef]] = field(default_factory=dict)
+    """Per input cell, the formula cells that pass it directly as a date argument."""
 
     def reset(self) -> None:
         """Put every mapped input (and the selector) back to its stored value."""
@@ -1225,6 +1234,7 @@ def _policy_loop(
     for policy in policies:
         s.reset()
         outside: list[Reason] = []
+        written: dict[CellRef, tuple[str, str]] = {}
         for name, cell in s.inputs.items():
             raw = policy.values[name]
             options = allowed[name]
@@ -1232,7 +1242,10 @@ def _policy_loop(
             if not raw.strip():
                 # Only a range field with a "blank" opt-in gets here (_policy_columns).
                 s.set_blank(name, cell, what)
+                if s.blank.get(name) == "clear":
+                    written[cell] = (name, raw)
                 continue
+            written[cell] = (name, raw)
             if options is None or _allowed(raw, s.converted(cell, raw), options):
                 s.set_input(cell, raw, what)
                 continue
@@ -1249,6 +1262,9 @@ def _policy_loop(
             raise CalcError(f"policy {policy.id!r}: {exc}") from exc
         roots = policy_roots(s.plan, readings, exercised, include_unplaced=False)
         _mismatch_roots(roots, readings, mismatches)
+        for cell, reasons in _early_dates(s, written).items():
+            bucket = roots.setdefault(cell, [])
+            bucket.extend(r for r in reasons if r not in bucket)
         values = {cell: s.engine.value(cell) for cell in outputs}
         for cell, value in values.items():
             code = engine_error_code(s.engine, cell, value)
@@ -1285,6 +1301,65 @@ def _policy_loop(
             ),
             rows_for(policy.id, variables, computed.__getitem__),
         )
+
+
+_FIRST_SUPPORTED_SERIAL = 61  # 1900-03-01; below it Excel's 1900 leap-year error applies
+
+
+def _date_reads(graph: WorkbookGraph, inputs: Iterable[CellRef]) -> dict[CellRef, list[CellRef]]:
+    """Per input cell, the formula cells that pass it directly (a reference to that one
+    cell) as a date argument of a :data:`DATE_ARGS` function. A date that reaches a date
+    function through another formula is not found."""
+    moving = set(inputs)
+    out: dict[CellRef, list[CellRef]] = {}
+    for cell in graph.formula_cells():
+        text = graph.formula(cell)
+        if text is None or not any(f"{name}(" in text.upper() for name in DATE_ARGS):
+            continue
+        root = parse_formula(text)
+        if root is None:
+            continue
+        for ref, _ in _date_refs(root):
+            source = _ref_cell(graph, cell, ref)
+            if source is not None and source in moving:
+                readers = out.setdefault(source, [])
+                if cell not in readers:
+                    readers.append(cell)
+    return out
+
+
+def _early_dates(
+    s: _Session, set_cells: dict[CellRef, tuple[str, str]]
+) -> dict[CellRef, list[Reason]]:
+    """Roots, on each formula cell that reads it as a date, for every input this policy
+    set (or cleared) to a number below serial 61. Excel's 1900 date system counts a
+    29 February 1900, so serials 1-60 are a day off the calendar, and Excel computes
+    with serial 0 where IronCalc gives ``#NUM!``: none of them is compared with Excel.
+
+    ``set_cells`` maps each input cell this policy wrote to (field name, value as
+    written)."""
+    roots: dict[CellRef, list[Reason]] = {}
+    for cell, readers in s.date_reads.items():
+        written = set_cells.get(cell)
+        if written is None:
+            continue
+        value = s.engine.value(cell)
+        number = 0.0 if value is None else value
+        if isinstance(number, str) or float(number) >= _FIRST_SUPPORTED_SERIAL:
+            continue
+        name, raw = written
+        hint = ', or use "blank": "stored" on the range field' if "[" in name else ""
+        detail = (
+            f"{name}={raw!r} sets {cell.a1()} to {float(number):g}, which "
+            f"{', '.join(r.a1() for r in readers[:3])} reads as a date: dates before "
+            f"1 March 1900 (serial 61) are not supported; enter a later date{hint}"
+        )
+        reason = Reason(ReasonKind.input_date_unsupported, cell, detail)
+        for reader in readers:
+            bucket = roots.setdefault(reader, [])
+            if reason not in bucket:
+                bucket.append(reason)
+    return roots
 
 
 def _new_name_error(s: _Session, cell: CellRef, value: EngineValue) -> bool:
@@ -1465,6 +1540,7 @@ def calc(req: CalcRequest) -> CalcResult:
                 for column in vector.columns()
             },
             text_formatted(req.workbook, resets),
+            _date_reads(graph, inputs.values()),
         )
         mismatches: dict[CellRef, _Mismatches] = {}
         check_record: dict[str, Any] | None = None

@@ -36,6 +36,14 @@ schema is a versioned public contract.
   value as written, and any other cell reads it as a General cell does (a number, an
   ISO date, `TRUE`/`FALSE`, or text). A number cell no longer refuses other text; it
   keeps it as text, as Excel does.
+- **`marinade calc` refuses a date before 1 March 1900 set into a cell a date function
+  reads.** On serial 0 (a cleared blank included) the engine gives `#NUM!` for
+  `DATEDIF` and `EDATE` where Excel computes, and serials 1 to 60 are a day off the
+  calendar in Excel's 1900 date system; such a value came back with status `ok`. A
+  policy that sets a number below 61 into a cell a formula passes directly as a date
+  argument is now refused, for the outputs that formula feeds, with
+  `input_date_unsupported` naming the cell and the value. A date that reaches a date
+  function through another formula is not checked.
 
 ## [0.8.5] - 2026-12-20
 
