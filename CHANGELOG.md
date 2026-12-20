@@ -54,18 +54,18 @@ schema is a versioned public contract.
   policy that sets a number below 61 into a cell a formula passes directly as a date
   argument is now refused, for the outputs that formula feeds, with
   `input_date_unsupported` naming the cell and the value. A date that reaches a date
-  function through another formula is not checked. A date before 1900-03-01 set
-  into a cell formatted Text is refused by name too, as in any other cell: a date
-  function reads that text as a date in the same leap-year region. This covers an
-  ISO date and the other date shapes the engine reads, in the engine's order
-  (`1900-1-15`, `1/15/1900`, `1900/01/15`, `15-Jan-1900`, `Jan 1900`); `3/1/1900`
-  and later stay text. A date before 1900 that the engine reads as a date is
-  refused the same way in any cell, General or Text, as a padded ISO date before
-  1900 already was: three numbers with a four-digit year (`12/31/1899`,
-  `1899/12/31`, `1899-1-5`) and `31-Dec-1899`. The engine read `12/31/1899` as a
-  date where Excel has none (DATEDIF 44999 and DAY 31, status `ok`, where Excel
-  gives `#VALUE!`). Shapes the engine gives `#VALUE!` for, as Excel does (`1899-12`,
-  `Dec 1899`), are left as they were.
+  function through another formula is not checked. An ISO date before 1900-03-01
+  set into a cell formatted Text is refused by name too, as in any other cell: a
+  date function reads that text as a date in the same leap-year region. And any
+  value calc sets as text (in a Text cell, or a General cell value that stays text)
+  that is not a plain number is refused by name when the engine reads it as a number
+  below 61: calc asks the engine, evaluating `=A1+0` and `=DATEVALUE(A1)` with the
+  text in a scratch cell, rather than matching date shapes. Before, text the engine
+  read as an early date gave wrong numbers with status `ok` (`+1/15/1900`: DATEDIF
+  44984 where Excel gives 44985; `Dec-31-1899`: DATEDIF 44999 where Excel gives
+  `#VALUE!`). Text the engine gives `#VALUE!` for in both is left as it was. In a
+  Text cell this refuses non-date text the engine reads as a small number too
+  (`5%`, `$5`, `12:00`).
 
 ## [0.8.5] - 2026-12-20
 

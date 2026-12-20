@@ -199,87 +199,75 @@ def test_a_text_date_the_engine_reads_as_march_1900_or_later_stays_text(
     assert (float(d2["value"]), d2["status"]) == (1, "ok")
 
 
-@pytest.mark.parametrize(
-    ("raw", "refused"),
-    [
-        ("1/3/1900", True),  # month first: 3 January 1900
-        ("3/1/1900", False),  # month first: 1 March 1900
-        ("15/1/1900", True),  # day first, as 15 cannot be a month: 15 January 1900
-        ("1900/3/1", False),  # year first, as the first part has four digits
-        ("1900/2/28", True),
-    ],
-)
-def test_a_text_date_is_read_in_the_engines_order(raw: str, refused: bool) -> None:
-    # The refusal catches what the engine misreads, so it reads a date as the engine
-    # does: year first for a four-digit first part, else month first, else day first.
-    if refused:
-        with pytest.raises(CalcInputError, match=r"before 1900-03-01"):
-            coerce_input(raw, True)
-    else:
-        assert coerce_input(raw, True) == raw
+_TEXT_ADVICE = r"a date function reads this text as a date; enter a date from 1 March 1900 on"
+_GENERAL_ADVICE = r"give the serial number instead"
 
 
 @pytest.mark.parametrize("text", [False, True], ids=["general", "text"])
 @pytest.mark.parametrize(
     "raw",
     [
-        # Three numbers with a four-digit year: the engine reads a serial (B1+0 gives
-        # 1, 0, -359, -328347) where Excel gives #VALUE!.
+        # Each gave a wrong number with status ok when only regex-matched shapes were
+        # refused: the engine reads it (=A1+0 or =DATEVALUE(A1)) as a number below 61.
+        "Dec-31-1899",
+        "Dec/31/1899",
+        "Dec-1-1899",
+        "1899-Dec-31",
+        "31/Dec/1899",
+        "\xa01/15/1900",
+        "1/15/1900\t",
+        "1 / 15 / 1900",
+        "1/15/1900 0:00",
+        "1/15/1900 1:00 PM",
+        "1899-12-31T00:00",
+        "+1/15/1900",
+        # And the shapes refused before: three numbers before 1900, a dashed
+        # day-month-year, January and February 1900.
         "12/31/1899",
-        "1899/12/31",
         "1899-1-5",
         "1/5/1001",
-        # A dashed day-month-year with a month name: DATEVALUE reads 31-Dec-1899 as 1.
         "31-Dec-1899",
+        "1/15/1900",
+        "15-Jan-1900",
     ],
 )
-def test_a_date_before_1900_the_engine_reads_is_refused_in_any_cell(
-    make_book: Book, tmp_path: Path, raw: str, text: bool
-) -> None:
-    # The engine reads 12/31/1899 as a date (DATEDIF to 45000 gave 44999 and DAY 31,
-    # with status ok) where Excel has no dates before 1900 (DATEVALUE gives #VALUE!).
-    # As the padded ISO 1899-12-31 is, these are refused by name, in a General cell
-    # with the General advice and in a Text cell with the Text advice.
-    advice = (
-        r"a date function reads this text as a date; enter a date from 1 March 1900 on"
-        if text
-        else r"give the serial number instead"
-    )
-    imap = {"id_field": "id", "fields": {"t": "Inputs!B1"}}
-    with pytest.raises(
-        CalcInputError,
-        match=rf"policy 'A' field 't' \(Inputs!B1\): '{re.escape(raw)}' is before "
-        rf"1900-03-01: Excel's 1900 date system.*{advice}",
-    ):
-        book = _text_date_book(make_book, text)
-        _run(tmp_path, book, f"id,t\nA,{raw}\n", imap, ["Proj!D1"])
+def test_text_the_engine_reads_before_march_1900_is_refused(raw: str, text: bool) -> None:
+    # In a General cell a value refused by another rule (a date not written
+    # YYYY-MM-DD, a time) stays refused by that rule; every other is refused as early.
+    with pytest.raises(CalcInputError) as caught:
+        coerce_input(raw, text)
+    message = str(caught.value)
+    if text:
+        assert re.search(rf"is before 1900-03-01: .*{_TEXT_ADVICE}", message), message
+    else:
+        assert re.search(
+            rf"is before 1900-03-01: .*{_GENERAL_ADVICE}|is a date not written YYYY-MM-DD|"
+            r"is a time or date-time",
+            message,
+        ), message
 
 
-# A date shape before 1900 the engine does not read as a date (#VALUE!, as in Excel)
-# is left as it was: text in a Text cell, and in a General cell text, or refused as a
-# date not written YYYY-MM-DD when that recogniser takes it ("locale").
 @pytest.mark.parametrize(
     ("raw", "general"),
     [
-        # A month and a year: the engine gives #VALUE!.
-        ("1001-05", "1001-05"),
-        ("1850/3", "1850/3"),
-        ("1899-12", "1899-12"),
-        ("1899/12", "1899/12"),
-        ("12/1899", "12/1899"),
-        ("12-1899", "12-1899"),
-        # A month name other than a dashed 31-Dec-1899: #VALUE!.
+        # The engine gives #VALUE! for both reads, as Excel does: kept as before, text
+        # in a Text cell, and in a General cell text or refused by the locale rule.
+        ("13/12/1899", "13/12/1899"),
+        ("15/1/1899", "15/1/1899"),
+        ("25/12/1850", "25/12/1850"),
+        ("15.01.1899", "15.01.1899"),
+        ("15.1.1900", "locale"),
+        ("1/1900", "locale"),
+        ("1900/2", "locale"),
+        ("Jan 1900", "locale"),
         ("Dec 1899", "locale"),
-        ("Dec-1899", "locale"),
-        ("1899 Dec", "locale"),
-        ("5-Jan-1899", "locale"),
-        ("31 Dec 1899", "locale"),
-        # Three numbers that are no date: #VALUE!.
+        ("FY1899", "FY1899"),
+        ("1001-05", "1001-05"),
         ("2/30/1899", "2/30/1899"),
-        ("1899-13-1", "1899-13-1"),
+        ("1234-5678", "1234-5678"),
     ],
 )
-def test_a_date_before_1900_the_engine_does_not_read_is_unchanged(raw: str, general: str) -> None:
+def test_text_the_engine_does_not_read_as_a_number_is_unchanged(raw: str, general: str) -> None:
     assert coerce_input(raw, True) == raw
     if general == "locale":
         with pytest.raises(CalcInputError, match=r"a date not written YYYY-MM-DD"):
@@ -291,20 +279,43 @@ def test_a_date_before_1900_the_engine_does_not_read_is_unchanged(raw: str, gene
 @pytest.mark.parametrize(
     ("raw", "text", "want"),
     [
+        # Plain numbers are never refused as early, though =A1+0 reads 5 as 5.
+        ("5", False, 5.0),
+        ("5", True, "5"),
         ("1899", False, 1899.0),
         ("1899", True, "1899"),
-        ("FY1899", False, "FY1899"),
-        ("FY1899", True, "FY1899"),
-        ("1234.5", False, 1234.5),  # a plain number is never a date shape
+        ("1234.5", False, 1234.5),
         ("1234.5", True, "1234.5"),
-        ("1899.12", True, "1899.12"),
-        ("1900.2", True, "1900.2"),
-        ("1234-5678", False, "1234-5678"),  # an id, not a date
-        ("1234-5678", True, "1234-5678"),
+        # Read as 1 March 1900 (serial 61) or later.
+        ("3/1/1900", True, "3/1/1900"),
+        ("1900-03-01", True, "1900-03-01"),
+        ("1900-03-01", False, 61.0),
     ],
 )
-def test_a_year_or_code_that_is_not_a_date_before_1900_is_unchanged(
-    raw: str, text: bool, want: object
-) -> None:
+def test_plain_numbers_and_later_dates_are_unchanged(raw: str, text: bool, want: object) -> None:
     got = coerce_input(raw, text)
     assert got == want and type(got) is type(want)
+
+
+def test_a_general_cell_keeps_its_earlier_refusal_for_3_1_1900() -> None:
+    # Not early, so the General cell refuses it as before: a date not written YYYY-MM-DD.
+    with pytest.raises(CalcInputError, match=r"a date not written YYYY-MM-DD"):
+        coerce_input("3/1/1900", False)
+
+
+@pytest.mark.parametrize("text", [False, True], ids=["general", "text"])
+def test_a_value_the_engine_reads_as_early_is_refused_before_datedif_runs(
+    make_book: Book, tmp_path: Path, text: bool
+) -> None:
+    # +1/15/1900 stayed text in both cells, and DATEDIF to 45000 gave 44984 (Excel
+    # 44985) with status ok. The engine reads it as 16, below 61: refused by name.
+    raw = "+1/15/1900"
+    advice = _TEXT_ADVICE if text else _GENERAL_ADVICE
+    imap = {"id_field": "id", "fields": {"t": "Inputs!B1"}}
+    with pytest.raises(
+        CalcInputError,
+        match=rf"policy 'A' field 't' \(Inputs!B1\): '{re.escape(raw)}' is before "
+        rf"1900-03-01: Excel's 1900 date system.*{advice}",
+    ):
+        book = _text_date_book(make_book, text)
+        _run(tmp_path, book, f"id,t\nA,{raw}\n", imap, ["Proj!D1"])

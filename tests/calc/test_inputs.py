@@ -184,7 +184,7 @@ _GENERAL, _TEXT = False, True
         ("abc", _GENERAL, "abc"),
         ("1_000", _GENERAL, "1_000"),  # Excel keeps it as text
         ("A5%", _GENERAL, "A5%"),
-        ("5%", _TEXT, "5%"),  # a Text-formatted cell takes text as written
+        ("A5%", _TEXT, "A5%"),  # a Text-formatted cell takes text as written
         (" 007 ", _TEXT, " 007 "),
         ("1900-03-01", _TEXT, "1900-03-01"),  # serial 61 on: kept as text
         ("3/1/1900", _TEXT, "3/1/1900"),
@@ -247,12 +247,10 @@ def test_coerce_input_accepts(raw: str, stored: bool, want: object) -> None:
         ("1899-12-31", _GENERAL, "1900-03-01"),
         ("1900-02-29", _TEXT, "1900-03-01"),  # a date function reads the text as a date
         ("'1900-01-15", _TEXT, "1900-03-01"),
-        ("Jan 1900", _TEXT, "1900-03-01"),
-        ("January 15, 1900", _TEXT, "1900-03-01"),
-        ("1/1900", _TEXT, "1900-03-01"),
-        ("1900/2", _TEXT, "1900-03-01"),
-        ("15.1.1900", _TEXT, "1900-03-01"),  # day first: 15 cannot be a month
-        ("1/3/1900", _TEXT, "1900-03-01"),  # month first, as the engine reads it
+        ("1/3/1900", _TEXT, "1900-03-01"),  # the engine reads it as 3 January 1900
+        # Text the engine reads as a number below 61 through =A1+0 is refused in a Text
+        # cell, though no date: the engine is asked, not a list of date shapes.
+        ("5%", _TEXT, "1900-03-01"),
         ("2023-02-30", _GENERAL, "not a valid date"),
     ],
 )

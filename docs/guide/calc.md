@@ -188,19 +188,9 @@ row's or column's for a cell the sheet does not list):
 
 - A cell formatted Text (`@`) keeps the value as text, as written, spaces included
   (`"  A "` is four characters), even when it looks like a number or a date, less one
-  leading apostrophe (`'123` sets the text `123`). The one exception is a date before
-  1 March 1900: a date function reads date-shaped text as a date, so such a value is
-  refused by name, with the advice to enter a date from 1 March 1900 on. Refused are an
-  ISO date before 1900-03-01 (`1900-01-15`, `1899-12-31`); any other date shape with
-  the year written `1900` that, read as the engine reads it, falls in January or
-  February 1900 (29 February included); and a date before 1900 the engine reads as a
-  date (below). The engine reads digits joined by `/`, `-` or `.` year first when the
-  first part has four digits (`1900-1-15`, `1900/01/15`), else month first
-  (`1/15/1900`, `2/29/1900`; `1/3/1900` is 3 January), else day first when the first
-  part cannot be a month (`15.1.1900`); a month and a year as the 1st of the month
-  (`1/1900`, `1900/2`); and a month name with a year and an optional day
-  (`15-Jan-1900`, `Jan 1900`). A two-digit year is never before 1900, and `3/1/1900`
-  (1 March) and later dates stay text.
+  leading apostrophe (`'123` sets the text `123`). The one exception is text a formula
+  reads as a date before 1 March 1900 (below): it is refused by name, with the advice
+  to enter a date from 1 March 1900 on.
 - Any other cell, whatever it held before, reads a plain number (`40`, `-1.5`, `.5`,
   `4e1`, `0042`) as that number, an ISO date (`2024-06-30`) as its Excel serial (45473),
   and `TRUE` or `FALSE` in any case as a boolean; anything else is text (`abc`, `1_000`,
@@ -227,19 +217,19 @@ what is wrong, rather than a guess:
   it, or format the cell as Text;
 - error values such as `#N/A`;
 - numbers outside the range Excel accepts (`1e-400`, `1e400`);
-- ISO dates before 1900-03-01 (on a cell formatted Text, the early-1900 shapes above
-  too). Excel's 1900 date system counts a 29 February 1900 that never was, so its
-  serials before March 1900 are a day off the calendar, and it has no dates before
-  1900. Give the serial number instead.
-- in any cell, General or Text, a date before 1900 that the engine reads as a date
-  where Excel gives `#VALUE!`: three numbers with a four-digit year, in the engine's
-  order (`12/31/1899`, `1899/12/31`, `1899-1-5`, `1/5/1001`, which the engine reads as
-  serials 1 and below), and `31-Dec-1899` (`DATEVALUE` reads it as 1). Other shapes
-  before 1900 give `#VALUE!` in the engine as in Excel and are left as they were: a
-  month and a year (`1899-12`, `12/1899`, `1850/3`, `1001-05`) stays text, and a month
-  name otherwise (`Dec 1899`, `5-Jan-1899`) is text in a Text cell and a date not
-  written `YYYY-MM-DD` elsewhere. A year alone (`1899`) is a number, and `FY1899`
-  stays text.
+- ISO dates before 1900-03-01, on a cell formatted Text too. Excel's 1900 date system
+  counts a 29 February 1900 that never was, so its serials before March 1900 are a day
+  off the calendar, and it has no dates before 1900. Give the serial number instead.
+- in any cell, a value set as text (in a Text cell, or one a General cell keeps as
+  text) that is not a plain number, when the engine reads it as a number below 61
+  (1 March 1900). Calc asks the engine how it reads the text: it evaluates `=A1+0` and
+  `=DATEVALUE(A1)` with the text in a scratch cell, and refuses the value when either
+  gives a number below 61. It does not keep a list of date shapes. Text the engine
+  gives `#VALUE!` for in both stays as it was. A plain number (`5`, `1899`) is never
+  refused this way. In a Text cell this refuses text that is no date but that the
+  engine reads as a small number too, such as `5%`, `$5` or `12:00`; set such a
+  value into a cell not formatted Text, where it is refused or read by the rules
+  above.
 
 A number below 61 (1 March 1900) set into a cell that a formula passes directly as a
 date argument (`YEAR(Inputs!B1)`, `DATEDIF(Inputs!B1,Inputs!B2,"d")`, `EDATE`,
