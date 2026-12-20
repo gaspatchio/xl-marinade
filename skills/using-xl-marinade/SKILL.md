@@ -222,9 +222,13 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   constant) is an error. Every cell of an array formula's range (legacy or
   dynamic/spill) is a formula cell: compared in the trust run, carrying the
   formula's status, and an error as a map or selector target.
-- **Input values follow Excel's entry rules.** A number cell takes a plain
-  decimal or an ISO date (its serial); an empty cell also takes `TRUE`/`FALSE`
-  as a boolean and keeps other text as text. Locale-dependent spellings (`5%`,
+- **Input values follow Excel's entry rules, by the cell's number format.** A
+  cell formatted Text keeps the value as written; any other cell reads it as a
+  General cell does: a plain decimal is a number, an ISO date its serial,
+  `TRUE`/`FALSE` a boolean, other text stays text (`200` over a `-`
+  placeholder is a number). A number below 61 set into a cell a date function
+  reads directly is refused for that policy (`input_date_unsupported`).
+  Locale-dependent spellings (`5%`,
   `1,000`, `$100`, `30/06/2024`, `30-Jun-2024`, times), a leading apostrophe,
   error values, numbers outside Excel's range and ISO dates before 1900-03-01
   are errors naming the policy and field; ids like `123-45-6789` stay text.
