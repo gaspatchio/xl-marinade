@@ -166,7 +166,8 @@ def test_more_conversion_sites(make_book: Book, tmp_path: Path) -> None:
     # "0.58" (IronCalc "0.584"); MID(7/12,3,1) "5" and FIND("5",7/12) 3 agree, but are
     # refused all the same (ruling D6). v stored 1.5: TEXT(308.625,"0.00") and
     # TEXT(2.675,"0.00") are ties (Excel "308.63", "2.68"). TEXT(1.7E15,"0") shows 16
-    # digits: refused. SUMPRODUCT(LEN(TEXT(D1:D2,"0"))) is an array context: not checked.
+    # digits: refused. SUMPRODUCT(LEN(TEXT(D1:D2*v,"0"))) is an array context the input
+    # reaches: not checked.
     x = "(Inputs!B1/12)"
     book = make_book(
         "more",
@@ -179,7 +180,7 @@ def test_more_conversion_sites(make_book: Book, tmp_path: Path) -> None:
                 "B4": F(f'=IFERROR(FIND("5",{x}),0)', 3.0),
                 "B5": F('=TEXT(Inputs!B2,"0.00")', "1.50"),
                 "B6": F('=TEXT(Inputs!B2*1E15,"0")', "1500000000000000"),
-                "B7": F('=SUMPRODUCT(LEN(TEXT(D1:D2*1,"0")))', 2.0),
+                "B7": F('=SUMPRODUCT(LEN(TEXT(D1:D2*Inputs!B2,"0")))', 2.0),
                 "D1": 1,
                 "D2": 2,
             },

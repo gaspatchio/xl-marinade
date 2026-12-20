@@ -14,7 +14,7 @@ import hashlib
 import math
 import re
 import tempfile
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
@@ -35,6 +35,8 @@ from xl_marinade.calc.engine import (
     functions_engine_lacks,
     quiet_native_output,
 )
+from xl_marinade.calc.fixed import FixedCells
+from xl_marinade.calc.formula_ast import ERROR_CODES
 from xl_marinade.calc.graph import ListItems, StoredValue, WorkbookGraph, open_graph
 from xl_marinade.calc.models import (
     ArrayRange,
@@ -1115,11 +1117,15 @@ def calc(req: CalcRequest) -> CalcResult:
         graph = open_graph(req.workbook, req.ir, work / "ir")
         # Before the date-text swaps: a cell in an array's range is computed, not text.
         graph.add_arrays(array_ranges(req.workbook))
+        # Cells proved the same for every policy: they keep the value the trust run
+        # compares with Excel's.
+        moving_early = _moving_cells(graph, input_map, check)
+        fixed = FixedCells(graph, moving_early)
         prepared = prepare_engine_copy(
             req.workbook,
             work / "engine.xlsx",
             as_of=req.as_of,
-            date_text=date_text_swaps(graph, inputs=_moving_cells(graph, input_map, check)),
+            date_text=date_text_swaps(graph, inputs=moving_early),
         )
         for cell, swaps in prepared.date_text.items():
             graph.set_formula(cell, replace_date_args(graph.formula(cell) or "", swaps))
@@ -1169,6 +1175,17 @@ def calc(req: CalcRequest) -> CalcResult:
             ),
         )
         failing = {f.cell for f in trust.failures}
+        # The trust run matches Excel only within --tolerance: an unplaced probe is
+        # dropped only where the engine gave Excel's value exactly, in every cell of an
+        # array formula's range (read now, before --check-against moves the inputs).
+        exact = {
+            c
+            for c in plan.unplaced
+            if all(
+                _same_exactly(engine.value(m), graph.stored(m))
+                for m in (c, *graph.array_members(c))
+            )
+        }
         roots = root_failures(graph, trust.failures)
         evidence = ExercisedBuilder(plan, exclude=failing | set(patterns))
         evidence.add(read_probes(engine, plan))
@@ -1194,7 +1211,9 @@ def calc(req: CalcRequest) -> CalcResult:
         if check is not None:
             mismatches, check_record = _check_against(session, check, evidence)
         exercised = evidence.exercised
-        static = propagate_static(graph, _static_roots(roots, patterns, plan, prepared))
+        static = propagate_static(
+            graph, _static_roots(roots, patterns, plan, prepared, lambda c: c in exact and fixed(c))
+        )
         with PolicyWriter(out / "results.csv", out / "paths.csv", rows_csv) as writer:
             _policy_loop(
                 session, policies, outputs, variables, exercised, static, mismatches, writer
@@ -1352,15 +1371,39 @@ def _with_date_text_hints(
     return TrustResult(trust.checked, trust.reproduced, failures)
 
 
+def _same_exactly(computed: object, stored: object) -> bool:
+    """True when the engine's value is Excel's stored value exactly: the same number
+    (not merely within ``--tolerance``), text or boolean. Never for anything spelled
+    like an error code: the engine gives errors as ``#CODE`` text, so an engine error
+    and Excel text that reads ``#DIV/0!`` would look alike. A blank and empty text
+    differ too."""
+    if any(isinstance(v, str) and v.strip().upper() in ERROR_CODES for v in (computed, stored)):
+        return False
+    if isinstance(computed, bool) or isinstance(stored, bool):
+        return type(computed) is type(stored) and computed == stored
+    if isinstance(computed, (int, float)) and isinstance(stored, (int, float)):
+        a, b = float(computed), float(stored)
+        # The engine can give -0.0 where Excel has 0, and ATAN2 tells them apart.
+        return a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
+    return type(computed) is type(stored) and computed == stored
+
+
 def _static_roots(
     failures: list[RootFailure],
     patterns: dict[CellRef, list[Reason]],
     plan: ProbePlan,
     prepared: PreparedCopy,
+    fixed: Callable[[CellRef], bool],
 ) -> dict[CellRef, list[Reason]]:
     """Roots that hold for every policy: trust failures, refused patterns, unplaced
     probes and held external links. A ``--check-against`` mismatch is not one: it holds
-    only for policies on the mismatching set's path (:func:`_mismatch_roots`)."""
+    only for policies on the mismatching set's path (:func:`_mismatch_roots`).
+
+    An unplaced probe does not count on a cell ``fixed`` accepts: one
+    :class:`~xl_marinade.calc.fixed.FixedCells` proves the same for every policy and
+    whose trust-run value is Excel's exactly. Its branches and comparisons go as they
+    did in Excel, so a probe that cannot be placed there (in an array formula) has
+    nothing to check."""
     roots: dict[CellRef, list[Reason]] = {}
 
     def add(cell: CellRef, reason: Reason) -> None:
@@ -1371,8 +1414,11 @@ def _static_roots(
     # Only where a chain of failures starts: the cells downstream are reached from it.
     for root in failures:
         add(root.failure.cell, root.failure.reason)
-    for source in (patterns, unplaced_roots(plan)):
-        for cell, reasons in source.items():
+    for cell, reasons in patterns.items():
+        for reason in reasons:
+            add(cell, reason)
+    for cell, reasons in unplaced_roots(plan).items():
+        if not fixed(cell):
             for reason in reasons:
                 add(cell, reason)
     for cell, refs in prepared.held_externals.items():
