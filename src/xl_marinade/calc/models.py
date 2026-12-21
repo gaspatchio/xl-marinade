@@ -90,6 +90,7 @@ class ReasonKind(StrEnum):
     external_link_held = "external_link_held"
     input_outside_allowed_values = "input_outside_allowed_values"
     input_date_unsupported = "input_date_unsupported"
+    input_not_read = "input_not_read"
 
 
 @dataclass(slots=True, frozen=True, order=True)
@@ -117,6 +118,7 @@ SEVERITY: dict[ReasonKind, Status] = {
     ReasonKind.unexercised_branch: Status.UNVERIFIED,
     ReasonKind.unexercised_lookup_edge: Status.UNVERIFIED,
     ReasonKind.not_checked_path: Status.UNVERIFIED,
+    ReasonKind.input_not_read: Status.UNVERIFIED,
     ReasonKind.external_link_held: Status.OK,
 }
 

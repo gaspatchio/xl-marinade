@@ -97,7 +97,14 @@ from xl_marinade.calc.probes import (
     reach_sheets,
     read_probes,
 )
-from xl_marinade.calc.reads import HiddenReads, field_read, hidden_reads
+from xl_marinade.calc.reads import (
+    UNKNOWN,
+    HiddenReads,
+    HiddenSource,
+    field_read,
+    hidden_reads,
+    only_hidden,
+)
 from xl_marinade.calc.rows import (
     VariableCells,
     expand_variables,
@@ -843,11 +850,20 @@ def _input_use(
     reach: frozenset[CellRef],
     id_field: str,
     vectors: dict[str, _Vector] | None = None,
+    *,
+    hidden: HiddenReads | None = None,
+    warnings: dict[str, str] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Per map field, the cell it sets and whether a requested output reads it, for
     ``run.json``: True, False, or ``"unknown"`` when only a read the graph cannot place
     (through a dynamic reference, a name holding a formula, a 3-D reference) may reach
-    it.
+    it. An ``"unknown"`` entry also gets ``unknown_via``, naming those reads.
+
+    A field none of whose cells any formula provably reads is accepted, with a line in
+    ``warnings`` under its name: one such read anywhere may be all that keeps a
+    mis-mapped field (a range one row off) from being refused. The id field is exempt.
+    The run keeps the line only for a field its policies cannot settle
+    (:func:`_unread_in_run`).
 
     Raises:
         CalcInputError: naming every field no formula can read: its value would
@@ -855,7 +871,6 @@ def _input_use(
             ``ok``. The id field is exempt (writing the id into a display cell is a
             documented use).
     """
-    hidden: HiddenReads | None = None
     use: dict[str, dict[str, object]] = {}
     problems: list[str] = []
     vector_of = {
@@ -884,6 +899,10 @@ def _input_use(
             "target": cell.a1(),
             "read_by_requested_outputs": False if read is None else read,
         }
+        if read == UNKNOWN:
+            use[name]["unknown_via"] = _via_text(hidden.sources_of(cell))
+    if warnings is not None and hidden is not None and not problems:
+        warnings.update(_unknown_field_warnings(graph, hidden, inputs, use, id_field, vector_of))
     for vector in unread_vectors:
         target = f"range field {vector.field.name!r} ({vector.field.target!r})"
         assert hidden is not None
@@ -891,6 +910,10 @@ def _input_use(
             f"{cell.a1()}, just {where} it, is read"
             for cell, where in _neighbours(vector.cells)
             if field_read(graph, cell, reach, hidden) is not None
+        ] + [
+            f"{_span(moved)}, {where}, is read"
+            for moved, where in _beside(vector.cells)
+            if any(field_read(graph, cell, reach, hidden) is not None for cell in moved)
         ]
         if read_nearby:
             problems.append(f"{target} may be shifted: {'; '.join(read_nearby)}")
@@ -901,6 +924,72 @@ def _input_use(
     if problems:
         raise CalcInputError("; ".join(problems))
     return use
+
+
+def _via_text(sources: list[HiddenSource]) -> str:
+    """The reads that cannot be placed and may reach a cell: the first by cell, and how
+    many more."""
+    if not sources:
+        return ""
+    more = len(sources) - 1
+    first = sources[0].describe()
+    return f"{first} (and {more} more)" if more else first
+
+
+def _unknown_field_warnings(
+    graph: WorkbookGraph,
+    hidden: HiddenReads,
+    inputs: dict[str, CellRef],
+    use: dict[str, dict[str, object]],
+    id_field: str,
+    vector_of: dict[str, _Vector],
+) -> dict[str, str]:
+    """Per field (a range field counted once) none of whose cells any formula provably
+    reads, one line: only a read that cannot be placed keeps it from being refused."""
+    fields: dict[str, list[str]] = {}
+    for name in inputs:
+        vector = vector_of.get(name)
+        fields.setdefault(vector.field.name if vector is not None else name, []).append(name)
+    out: dict[str, str] = {}
+    for field_name, names in fields.items():
+        if field_name == id_field:
+            continue
+        if not all(only_hidden(graph, inputs[n], hidden) for n in names):
+            continue
+        vector = vector_of.get(names[0])
+        target = vector.field.target if vector is not None else use[names[0]]["target"]
+        via = use[names[0]]["unknown_via"]
+        out[field_name] = (
+            f"map field {field_name!r} ({target}): no formula provably reads it; only a "
+            f"read calc cannot place may ({via}), so a field mapped onto the wrong cells "
+            "is not refused; check that it sets the cells the formulas read"
+        )
+    return out
+
+
+def _beside(cells: list[CellRef]) -> list[tuple[list[CellRef], str]]:
+    """A range moved one step across it: the rows above and below a range along a row,
+    the columns to the left and right of one down a column, where they are on the
+    sheet."""
+    first, last = cells[0], cells[-1]
+    across = len(cells) > 1 and first.row == last.row
+    if across:
+        steps = [((-1, 0), "the row above"), ((1, 0), "the row below")]
+    else:
+        steps = [((0, -1), "the column to the left"), ((0, 1), "the column to the right")]
+    out: list[tuple[list[CellRef], str]] = []
+    for (dr, dc), where in steps:
+        moved = [CellRef(c.sheet, c.row + dr, c.col + dc) for c in cells]
+        if all(m.row >= 1 and m.col >= 1 for m in moved):
+            out.append((moved, where))
+    return out
+
+
+def _span(cells: list[CellRef]) -> str:
+    """``Sheet!B4:P4`` for a run of cells (``Sheet!B4`` for one)."""
+    if len(cells) == 1:
+        return cells[0].a1()
+    return f"{cells[0].a1()}:{cells[-1].a1().rpartition('!')[2]}"
 
 
 def _neighbours(cells: list[CellRef]) -> list[tuple[CellRef, str]]:
@@ -989,6 +1078,7 @@ def _run_record(
     variables: dict[str, dict[str, object]],
     inputs: dict[str, dict[str, object]] | None = None,
     vectors: dict[str, dict[str, object]] | None = None,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     from xl_marinade import __version__
 
@@ -1003,6 +1093,7 @@ def _run_record(
         "variables": variables,
         "inputs": inputs or {},
         "vectors": vectors or {},
+        "warnings": warnings or [],
     }
 
 
@@ -1035,6 +1126,9 @@ class _Session:
     """The inputs formatted as Text: they take a policy value as text, as written."""
     date_reads: dict[CellRef, list[CellRef]] = field(default_factory=dict)
     """Per input cell, the formula cells that pass it directly as a date argument."""
+    not_read: list[Reason] = field(default_factory=list)
+    """``input_not_read`` for every output of every policy: the fields no policy in the
+    run reaches (:func:`_unread_in_run`)."""
 
     def reset(self) -> None:
         """Put every mapped input (and the selector) back to its stored value."""
@@ -1407,6 +1501,40 @@ def _spill_growth(s: _Session) -> dict[CellRef, list[CellRef]]:
     return grown
 
 
+def _allowed_values(s: _Session) -> dict[str, ListItems | None]:
+    return {name: s.graph.allowed_values(cell) for name, cell in s.inputs.items()}
+
+
+def _set_policy(
+    s: _Session, policy: Policy, allowed: dict[str, ListItems | None]
+) -> tuple[list[Reason], dict[CellRef, tuple[str, str]]]:
+    """Reset the inputs and set ``policy``'s values: the reasons for values outside a
+    dropdown list, and per input cell written, (field name, value as written)."""
+    s.reset()
+    outside: list[Reason] = []
+    written: dict[CellRef, tuple[str, str]] = {}
+    for name, cell in s.inputs.items():
+        raw = policy.values[name]
+        options = allowed[name]
+        what = f"policy {policy.id!r} field {name!r}"
+        if not raw.strip():
+            # Only a range field with a "blank" opt-in gets here (_policy_columns).
+            s.set_blank(name, cell, what)
+            continue
+        written[cell] = (name, raw)
+        if options is None or _allowed(raw, s.converted(cell, raw), options):
+            s.set_input(cell, raw, what)
+            continue
+        detail = f"{name}={raw!r} not in {[_as_text(o) for o in options.items]!r}"
+        outside.append(Reason(ReasonKind.input_outside_allowed_values, cell, detail))
+        try:
+            s.set_input(cell, raw, what)
+        except CalcInputError:
+            # Refused anyway; the cell keeps its stored value for this policy.
+            continue
+    return outside, written
+
+
 def _policy_loop(
     s: _Session,
     policies: list[Policy],
@@ -1418,30 +1546,9 @@ def _policy_loop(
     writer: PolicyWriter,
 ) -> None:
     """Recalculate each policy and hand its records to ``writer`` before the next one."""
-    allowed = {name: s.graph.allowed_values(cell) for name, cell in s.inputs.items()}
+    allowed = _allowed_values(s)
     for policy in policies:
-        s.reset()
-        outside: list[Reason] = []
-        written: dict[CellRef, tuple[str, str]] = {}
-        for name, cell in s.inputs.items():
-            raw = policy.values[name]
-            options = allowed[name]
-            what = f"policy {policy.id!r} field {name!r}"
-            if not raw.strip():
-                # Only a range field with a "blank" opt-in gets here (_policy_columns).
-                s.set_blank(name, cell, what)
-                continue
-            written[cell] = (name, raw)
-            if options is None or _allowed(raw, s.converted(cell, raw), options):
-                s.set_input(cell, raw, what)
-                continue
-            detail = f"{name}={raw!r} not in {[_as_text(o) for o in options.items]!r}"
-            outside.append(Reason(ReasonKind.input_outside_allowed_values, cell, detail))
-            try:
-                s.set_input(cell, raw, what)
-            except CalcInputError:
-                # Refused anyway; the cell keeps its stored value for this policy.
-                continue
+        outside, written = _set_policy(s, policy, allowed)
         try:
             readings = s.recalc()
         except CalcError as exc:
@@ -1466,6 +1573,7 @@ def _policy_loop(
         dynamic = dict(readings.dynamic_refs)
         for cell, anchors in _spill_growth(s).items():
             dynamic[cell] = sorted({*dynamic.get(cell, ()), *anchors})
+        not_read = s.not_read
         if s.landing is not None:
             for cell, reasons in s.landing.roots(dynamic).items():
                 bucket = roots.setdefault(cell, [])
@@ -1475,6 +1583,10 @@ def _policy_loop(
         results: list[OutputValue] = []
         for cell in outputs:
             status, reasons = assigned[cell]
+            if not_read:
+                reasons = sorted([*reasons, *not_read], key=reason_key)
+                if status is Status.OK:
+                    status = Status.UNVERIFIED
             if outside:
                 status, reasons = Status.REFUSED, sorted([*reasons, *outside], key=reason_key)
             value = values[cell]
@@ -1487,6 +1599,120 @@ def _policy_loop(
             ),
             rows_for(policy.id, variables, computed.__getitem__),
         )
+
+
+@dataclass(slots=True, frozen=True)
+class _Unread:
+    """A map field only dynamic references may read: its name (a range field's, for
+    all its cells), the cells it sets with their column names, and those references."""
+
+    name: str
+    cells: list[tuple[str, CellRef]]
+    via: list[HiddenSource]
+
+
+def _unread_watch(
+    graph: WorkbookGraph,
+    hidden: HiddenReads,
+    inputs: dict[str, CellRef],
+    use: dict[str, dict[str, object]],
+    id_field: str,
+    plan: ProbePlan,
+    vectors: dict[str, _Vector],
+) -> list[_Unread]:
+    """The fields no formula provably reads whose read a policy's probes can settle.
+
+    A one-cell field qualifies when its cell is ``"unknown"``; a range field when every
+    one of its cells is (a range with a cell a formula provably reads is mapped where
+    the formulas read). Every read that may reach a cell must be an ``OFFSET`` or
+    ``INDIRECT`` in a formula cell, none with a dynamic-reference probe that could not
+    be placed: where such a probe exists it reads where the call lands for each policy,
+    and where none was planned the call is not upstream of a requested output. Any
+    other hidden read (a name holding a formula, a 3-D reference, a formula calc
+    cannot parse) leaves the field out: nothing tells whether it reads the cell. The id
+    field is exempt."""
+    in_vector = {column for vector in vectors.values() for column in vector.columns()}
+    groups: list[tuple[str, list[str]]] = [
+        (name, [name]) for name in inputs if name not in in_vector and name != id_field
+    ]
+    groups += [(name, vector.columns()) for name, vector in vectors.items()]
+    out: list[_Unread] = []
+    for field_name, columns in groups:
+        if not all(only_hidden(graph, inputs[c], hidden) for c in columns):
+            continue
+        cells = [(c, inputs[c]) for c in columns]
+        via = sorted(
+            {src for _, cell in cells for src in hidden.sources_of(cell)},
+            key=lambda src: (src.cell, src.what),
+        )
+        if via and all(
+            src.dynamic and ProbeKind.dynamic_ref not in plan.unplaced.get(src.cell, ())
+            for src in via
+        ):
+            out.append(_Unread(field_name, cells, via))
+    return out
+
+
+def _unread_in_run(s: _Session, watch: list[_Unread], policies: list[Policy]) -> list[_Unread]:
+    """The watched fields no policy in the run reaches: for none did a dynamic
+    reference land on a cell of the field, or on a formula upstream of one.
+
+    A mapping error shows at run level (a row nobody reads); a field one policy's
+    dynamic reads miss and another's hit is an ordinary schedule, so one policy that
+    reaches it settles it. A policy for which a reference that may reach the field
+    could not be read (its probe errored) or is itself in a landed cell (calc did not
+    probe it there) settles it too: nothing is said. One recalculation per policy,
+    before the policy loop, and only while a watched field is still unreached."""
+    if not watch:
+        return []
+    left = list(watch)
+    allowed = _allowed_values(s)
+    for policy in policies:
+        _set_policy(s, policy, allowed)
+        try:
+            readings = s.recalc()
+        except CalcError as exc:
+            raise CalcError(f"policy {policy.id!r}: {exc}") from exc
+        dynamic = dict(readings.dynamic_refs)
+        for cell, anchors in _spill_growth(s).items():
+            dynamic[cell] = sorted({*dynamic.get(cell, ()), *anchors})
+        reached = s.graph.upstream({c for targets in dynamic.values() for c in targets})
+        left = [
+            w
+            for w in left
+            if not any(cell in reached for _, cell in w.cells)
+            and not any(src.cell in readings.dynamic_unread or src.cell in reached for src in w.via)
+        ]
+        if not left:
+            break
+    return left
+
+
+def _not_read_what(watch: _Unread) -> str:
+    column, first = watch.cells[0]
+    if len(watch.cells) == 1:
+        return f"map field {column!r} ({first.a1()})"
+    return f"range field {watch.name!r} ({_span([cell for _, cell in watch.cells])})"
+
+
+def _not_read_reason(watch: _Unread) -> Reason:
+    """``input_not_read`` for a field no policy in the run reaches."""
+    detail = (
+        f"{_not_read_what(watch)} is not read: no formula provably reads it and no "
+        f"dynamic reference reached it for any policy in this run "
+        f"({_via_text(watch.via)}); check that the field sets the cells the formulas read"
+    )
+    return Reason(ReasonKind.input_not_read, watch.cells[0][1], detail)
+
+
+def _not_read_warning(watch: _Unread) -> str:
+    """The ``run.json``/stderr line for a field no policy in the run reaches."""
+    return (
+        f"{_not_read_what(watch)}: no formula provably reads it and no dynamic reference "
+        f"reached it for any policy in this run ({_via_text(watch.via)}), so every "
+        "output is unverified_path (input_not_read); check that it sets the cells the "
+        "formulas read"
+    )
 
 
 _FIRST_SUPPORTED_SERIAL = 61  # 1900-03-01; below it Excel's 1900 leap-year error applies
@@ -1643,7 +1869,12 @@ def calc(req: CalcRequest) -> CalcResult:
         variables, outputs, inputs, vectors = _resolve_targets(graph, specs, targets, input_map)
         _policy_columns(policy_file, vectors)
         static_up = frozenset(graph.upstream(outputs))
-        input_use = _input_use(graph, inputs, static_up, input_map.id_field or "id", vectors)
+        hidden = hidden_reads(graph)
+        field_warnings: dict[str, str] = {}
+        id_field = input_map.id_field or "id"
+        input_use = _input_use(
+            graph, inputs, static_up, id_field, vectors, hidden=hidden, warnings=field_warnings
+        )
         vector_use = _vector_record(vectors, input_use)
         patterns = _merge_patterns(
             _with_unheld_externals(
@@ -1729,6 +1960,15 @@ def calc(req: CalcRequest) -> CalcResult:
             text_formatted(req.workbook, resets),
             _date_reads(graph, inputs.values()),
         )
+        watch = _unread_watch(graph, hidden, inputs, input_use, id_field, plan, vectors)
+        unreached = _unread_in_run(session, watch, policy_file.policies)
+        session.not_read = [_not_read_reason(w) for w in unreached]
+        # A watched field some policy reaches is read: no warning. One no policy
+        # reaches keeps it, with what calc found.
+        watched = {w.name for w in watch}
+        warnings = [text for name, text in field_warnings.items() if name not in watched] + [
+            _not_read_warning(w) for w in unreached
+        ]
         mismatches: dict[CellRef, _Mismatches] = {}
         check_record: dict[str, Any] | None = None
         if check is not None:
@@ -1773,6 +2013,7 @@ def calc(req: CalcRequest) -> CalcResult:
             variables=variables_record(specs, variables),
             inputs=input_use,
             vectors=vector_use,
+            warnings=warnings,
         ),
     )
     return CalcResult(

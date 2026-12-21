@@ -729,7 +729,11 @@ def test_a_field_on_a_sheet_a_dynamic_reference_reaches_is_accepted(
     }
     book = make_book("dyn", sheets)
     res = calc(_req(tmp_path, book, "id,age\np,25\n", {"fields": {"age": field}}, ["Calc!B1"]))
-    assert _run_json(res)["inputs"] == {"age": {"target": field, "read_by_requested_outputs": read}}
+    entry = _run_json(res)["inputs"]["age"]
+    # An "unknown" field names the read that cannot be placed (#99).
+    assert ("unknown_via" in entry) == (read == "unknown")
+    entry.pop("unknown_via", None)
+    assert entry == {"target": field, "read_by_requested_outputs": read}
 
 
 def test_a_dynamic_reference_with_a_literal_sheet_exempts_only_that_sheet(
@@ -1043,7 +1047,11 @@ def test_reads_the_graph_cannot_see_never_refuse_the_field(
     # never a reason to refuse the run.
     book = make_book("hidden", sheets, names=names)
     res = calc(_req(tmp_path, book, "id,f\np,3\n", {"fields": {"f": field}}, ["Calc!B1"]))
-    assert _run_json(res)["inputs"] == {"f": {"target": field, "read_by_requested_outputs": read}}
+    entry = _run_json(res)["inputs"]["f"]
+    # An "unknown" field names the read that cannot be placed (#99).
+    assert ("unknown_via" in entry) == (read == "unknown")
+    entry.pop("unknown_via", None)
+    assert entry == {"target": field, "read_by_requested_outputs": read}
 
 
 def test_a_3d_reference_does_not_cover_other_addresses(make_book: Book, tmp_path: Path) -> None:

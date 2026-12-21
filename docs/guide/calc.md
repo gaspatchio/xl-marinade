@@ -101,7 +101,32 @@ reference such as `S1:S3!B1`), every cell it may reach is accepted. A `Sheet!Nam
 no definition answers is `#NAME?` in Excel, so it reads nothing. The id field is never
 refused, since it may be written into a display cell. A field read only by outputs you
 did not request is accepted. `run.json` records, under
-`inputs`, the cell each field sets and whether a requested output reads it.
+`inputs`, the cell each field sets and whether a requested output reads it, and for an
+`"unknown"` cell `unknown_via`, the read that cannot be placed that may reach it (the
+first by cell, `Proj!A3: INDIRECT with a reference built by a formula`, and how many
+more).
+
+One such read anywhere (an `INDIRECT` whose sheet comes from a cell, a formula calc
+cannot parse) makes every cell it may reach `"unknown"`, so it can be all that keeps a
+mis-mapped field from being refused. calc checks such a field (none of whose cells any
+formula provably reads, requested or not) at run level:
+
+- Where every read that may reach it is an `OFFSET` or `INDIRECT` whose landing calc
+  reads for each policy (its probe was placed, or it is not upstream of a requested
+  output), calc looks at every policy in the run. If no policy's dynamic references
+  reach a cell of the field (none lands on it, nor on a formula that reads it), the
+  field gets a warning, on stderr and in `run.json` `warnings`, and every output of
+  every policy gets `input_not_read`, status `unverified_path`: a row nobody reads is
+  what a field on the wrong cells looks like. If any policy reaches it, nothing is
+  said, so an `OFFSET` schedule that a long-term policy reads to the end stays `ok`
+  for a short-term policy in the same run too. A run of short-term policies alone
+  flags the periods none of them reaches. This applies to one-cell and range fields
+  alike; a range field counts as reached when any of its cells is.
+- Where a read that may reach the field is anything else (a name holding `OFFSET`, a
+  3-D reference, a formula calc cannot parse), or its dynamic-reference probe could
+  not be placed or read, calc only warns.
+
+The id field is exempt.
 
 Before each input set, every mapped input is reset to its stored value. A value outside
 the cell's data-validation list refuses that input set's outputs.
@@ -156,7 +181,9 @@ that names the field and the cell:
 - a cell of the range that holds a formula or lies in an array formula's range;
 - a cell of the range that no formula reads. This catches a range one row off, which
   would put each value one period late; the error says the range may be shifted and
-  names the cell just before or after it when a formula reads that one;
+  names the cell just before or after it when a formula reads that one, and the range
+  one row above or below (one column to the left or right, for a column) when a formula
+  reads a cell of it;
 - a cell of the range that another field sets too (checked cell by cell, against
   one-cell fields and other ranges alike);
 - a cell inside a merged cell other than its top-left cell. Excel keeps a merge's value
@@ -418,7 +445,7 @@ All in the `-o` directory, UTF-8, `\n` line endings, no timestamps.
 | `rows.csv` | With `--variables`: `policy`, `variable`, `period`, `value`, `status`, `reasons`. |
 | `paths.csv` | `policy_id`, `cell`, `family`, `kind`, `ordinal`, `outcome`, `exercised`. The branch or lookup edge each policy took, in the cells that fed its outputs: through the cells its dynamic references landed on for that policy, not the cell an `OFFSET` starts from or where it landed with the stored inputs; `ordinal` tells apart several probes of one kind in one cell; `exercised` is `true` when the trust run took it too. |
 | `trust_report.json` | `formula_cells`, `checked`, `reproduced`, `share`, `reads_refused`, `failures`, `failure_roots` (the failures where a chain starts, each with `cell`, `kind`, `detail` and `inherited_by`, the number of failing cells downstream of it; most first), `refused_patterns`, `settings` (with `settings.refused`), `held_external_links`, `check_against` (`input_sets`, and `mismatches` with `input_set`, `cell`, `detail`, `stored`, `computed`, `relative_difference`), `probes_unplaced` (probes that could not be placed, for any reason) and `probes_over_cap` (those left out only because `--probe-cap` was reached). |
-| `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, per map field (`inputs`, one entry per cell of a range field, such as `prem[1]`, with its `vector` and `period`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it), and per range field (`vectors`) its `range`, `period_start`, number of `periods`, `cells` and `blank` opt-in. |
+| `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, per map field (`inputs`, one entry per cell of a range field, such as `prem[1]`, with its `vector` and `period`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it), per range field (`vectors`) its `range`, `period_start`, number of `periods`, `cells` and `blank` opt-in, and `warnings` (also printed on stderr), such as a map field no formula provably reads. |
 
 `marinade values` writes `rows.csv` and `run.json` (variables only). Its rows carry status
 `stored`, and the policy is `stored`, or the stored value of the id field (`id_field`,
@@ -558,8 +585,8 @@ Details worth knowing:
 `check_against_mismatch`, `input_outside_allowed_values` and `input_date_unsupported`
 give `refused`.
 `near_rounding_flip`, `near_comparison` and `not_checked_value` give `uncertain`.
-`unexercised_branch`, `unexercised_lookup_edge` and `not_checked_path` give
-`unverified_path`. `external_link_held` is informational and leaves the status `ok`.
+`unexercised_branch`, `unexercised_lookup_edge`, `not_checked_path` and
+`input_not_read` give `unverified_path`. `external_link_held` is informational and leaves the status `ok`.
 
 A `#NAME?` from the engine is `macro_function` when the cell, or any cell upstream of it,
 calls a VBA function (the engine cannot run VBA); the root is that UDF cell, the smallest
