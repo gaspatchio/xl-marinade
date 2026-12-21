@@ -73,8 +73,9 @@ marinade diff a.db b.db
 marinade calc book.xlsx --policies policies.csv --map map.json --outputs 'Summary!B4' -o out/
 ```
 
-Extraction and diffing are always deterministic and network-free. `--enrich` on
-`marinade document` is the only opt-in network call in the tool.
+Extraction, documentation and diffing are deterministic and network-free unless you
+pass `--enrich` to `marinade extract` or `marinade document`, which calls the LLM
+provider you configure.
 
 ## Library API
 

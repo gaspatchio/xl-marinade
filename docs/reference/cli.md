@@ -17,8 +17,8 @@ Commands:
   values    Experimental: write the workbook's stored values as rows.
 ```
 
-Five commands. `extract` and `diff` are always deterministic and network-free;
-`document` is deterministic by default and only makes a network call if you pass
+Five commands. `diff` is always deterministic and network-free; `extract` and
+`document` are deterministic by default and only make a network call if you pass
 `--enrich` (see [LLM add-on](../llm.md)). `calc` and `values` are experimental; see
 [Recalculating](../guide/calc.md).
 
