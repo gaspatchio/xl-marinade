@@ -10,6 +10,7 @@ from xl_marinade.calc.prepare import prepare_engine_copy  # noqa: E402
 from xl_marinade.calc.trust import (  # noqa: E402
     TrustFailure,
     TrustResult,
+    attribute_refused,
     root_failures,
     run_trust,
     same,
@@ -194,3 +195,57 @@ def test_root_failures_two_roots_overlap_and_a_failing_loop() -> None:
 
 def test_root_failures_none() -> None:
     assert root_failures(_Chain({}), []) == []  # type: ignore[arg-type]
+
+
+def _wrong(cell: CellRef, kind: ReasonKind = ReasonKind.silently_wrong) -> TrustFailure:
+    return TrustFailure(cell, Reason(kind, cell, "stored 6, engine 0"))
+
+
+def test_readers_of_a_refused_cell_are_put_on_it() -> None:
+    r, a, b, c, n, w, ok = (CellRef("S", row, 1) for row in range(1, 8))
+    # r (refused) -> a -> b; r -> n (no stored value) -> c; w wrong on its own; ok passes.
+    graph = _Chain({r: [a, n, ok], a: [b], n: [c]})
+    why = {r: Reason(ReasonKind.refused_pattern, r, "data table")}
+    raw = [_wrong(a), _wrong(b), _wrong(n, ReasonKind.no_stored_value), _wrong(c), _wrong(w)]
+    trust = attribute_refused(graph, TrustResult(6, 1, raw), why)  # type: ignore[arg-type]
+    got = {f.cell: (f.reason.kind, f.reason.root) for f in trust.failures}
+    assert got == {
+        a: (ReasonKind.refused_pattern, r),
+        b: (ReasonKind.refused_pattern, r),
+        # A missing stored value is not caused by the refused cell, nor what reads it.
+        n: (ReasonKind.no_stored_value, n),
+        c: (ReasonKind.silently_wrong, c),
+        w: (ReasonKind.silently_wrong, w),
+    }
+    assert trust.failures[0].reason.detail == "reads refused S!A1 (data table); stored 6, engine 0"
+    # 6 checked, 1 reproduced, 2 read the refused cell: 1 of the other 4.
+    assert (trust.reads_refused, trust.share) == (2, 0.25)
+    roots = root_failures(graph, trust.failures, why)  # type: ignore[arg-type]
+    assert [(x.failure.cell, x.failure.reason.kind, x.inherited_by) for x in roots] == [
+        (r, ReasonKind.refused_pattern, 2),
+        (n, ReasonKind.no_stored_value, 1),
+        (w, ReasonKind.silently_wrong, 0),
+    ]
+
+
+def test_a_refused_cell_no_failure_reads_is_not_a_root() -> None:
+    r, a = CellRef("S", 1, 1), CellRef("S", 2, 1)
+    graph = _Chain({r: [a]})
+    why = {r: Reason(ReasonKind.refused_pattern, r, "RAND")}
+    trust = attribute_refused(graph, TrustResult(1, 1, []), why)  # type: ignore[arg-type]
+    assert (trust.reads_refused, trust.share) == (0, 1.0)
+    assert root_failures(graph, [], why) == []  # type: ignore[arg-type]
+
+
+def test_a_refused_cell_downstream_of_a_failure_is_inherited_from_it() -> None:
+    f, r, a = (CellRef("S", row, 1) for row in range(1, 4))
+    # f fails on its own, r (refused) reads f, a reads r: f's chain covers r and a.
+    graph = _Chain({f: [r], r: [a]})
+    why = {r: Reason(ReasonKind.refused_pattern, r, "TODAY")}
+    trust = attribute_refused(graph, TrustResult(2, 0, [_wrong(f), _wrong(a)]), why)  # type: ignore[arg-type]
+    roots = root_failures(graph, trust.failures, why)  # type: ignore[arg-type]
+    assert [(x.failure.cell, x.inherited_by) for x in roots] == [(f, 1)]
+
+
+def test_share_leaves_out_every_reader() -> None:
+    assert TrustResult(checked=2, reproduced=0, failures=[], reads_refused=2).share == 1.0

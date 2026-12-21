@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from xl_marinade.calc.engine import Engine, EngineValue
@@ -33,11 +34,15 @@ class TrustResult:
     checked: int
     reproduced: int
     failures: list[TrustFailure]
+    reads_refused: int = 0
 
     @property
     def share(self) -> float:
-        """Share of checked cells reproduced (1.0 when nothing was checked)."""
-        return self.reproduced / self.checked if self.checked else 1.0
+        """Share of checked cells reproduced, leaving out the ``reads_refused`` failures
+        (a wrong value that reads a refused cell says nothing about the engine); 1.0
+        when nothing is left."""
+        judged = self.checked - self.reads_refused
+        return self.reproduced / judged if judged else 1.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -48,7 +53,18 @@ class RootFailure:
     inherited_by: int
 
 
-def root_failures(graph: WorkbookGraph, failures: list[TrustFailure]) -> list[RootFailure]:
+# The failures a refused cell can cause in a cell that reads it: the trust run never
+# checks the refused cell, and calc may have removed its formula (a data table) or the
+# engine gives another value (TODAY without --as-of, RAND), so a reader's wrong value or
+# error comes from it.
+_FROM_REFUSED = frozenset({ReasonKind.silently_wrong, ReasonKind.engine_error})
+
+
+def root_failures(
+    graph: WorkbookGraph,
+    failures: list[TrustFailure],
+    refused: Mapping[CellRef, Reason] | None = None,
+) -> list[RootFailure]:
     """The failures where a chain of failures starts, most inherited first.
 
     A failing cell inherits its failure when a cell it reads fails too: an error or a
@@ -58,12 +74,33 @@ def root_failures(graph: WorkbookGraph, failures: list[TrustFailure]) -> list[Ro
     overlap. A chain that only loops through failing cells (a circular reference) has no
     such start: its smallest cell stands in as the root. Every failing cell is the root
     or reachable from one.
+
+    ``refused`` maps the cells the trust run skipped as refused to their reason. A
+    failure :func:`attribute_refused` put on one of them (kind ``refused_pattern``) is
+    inherited from it: the refused cell is the root, with its own reason, and only when
+    some failure inherits from it.
     """
     by_cell = {f.cell: f for f in failures}
     failing = set(by_cell)
-    succ = {
-        cell: [d for d in graph.dependents(cell) if d in failing and d != cell] for cell in failing
+    sources = {
+        cell: reason
+        for cell, reason in (refused or {}).items()
+        if cell not in failing
+        and any(
+            d in failing and by_cell[d].reason.kind is ReasonKind.refused_pattern
+            for d in graph.dependents(cell)
+        )
     }
+    nodes = failing | set(sources)
+
+    def follows(src: CellRef, dst: CellRef) -> bool:
+        if dst == src or dst not in nodes:
+            return False
+        if src in sources:
+            return dst in failing and by_cell[dst].reason.kind is ReasonKind.refused_pattern
+        return True
+
+    succ = {cell: [d for d in graph.dependents(cell) if follows(cell, d)] for cell in nodes}
 
     def reach(root: CellRef) -> set[CellRef]:
         seen: set[CellRef] = set()
@@ -78,8 +115,8 @@ def root_failures(graph: WorkbookGraph, failures: list[TrustFailure]) -> list[Ro
 
     starts = [
         cell
-        for cell in sorted(failing)
-        if not any(p in failing and p != cell for p in graph.precedents(cell))
+        for cell in sorted(nodes)
+        if not any(p in nodes and follows(p, cell) for p in graph.precedents(cell))
     ]
     covered: set[CellRef] = set()
     out: list[RootFailure] = []
@@ -89,9 +126,51 @@ def root_failures(graph: WorkbookGraph, failures: list[TrustFailure]) -> list[Ro
         seen = reach(cell)
         covered |= seen
         covered.add(cell)
-        out.append(RootFailure(by_cell[cell], len(seen)))
+        failure = by_cell[cell] if cell in by_cell else TrustFailure(cell, sources[cell])
+        out.append(RootFailure(failure, len(seen & failing)))
     out.sort(key=lambda r: (-r.inherited_by, r.failure.cell))
     return out
+
+
+def attribute_refused(
+    graph: WorkbookGraph, trust: TrustResult, refused: Mapping[CellRef, Reason]
+) -> TrustResult:
+    """``trust`` with each wrong value or engine error that reads a refused cell put on
+    that cell, and counted in ``reads_refused``.
+
+    ``refused`` maps the cells the trust run skipped as refused (a refused pattern, a
+    cell of a refused array formula's range, a data table) to their reason. A failure
+    reads one when the refused cell is a precedent, or a precedent of a failing cell
+    that reads one. Its reason becomes ``refused_pattern`` rooted at the refused cell
+    (the smallest, when several reach it), keeping the stored and engine values in the
+    detail: the trust run compared it with a value calc never checked. Other failures
+    (no stored value, ``#NAME?``) keep their reason. The cell stays a failure, so its
+    outcomes are still never used as branch or lookup evidence.
+    """
+    by_cell = {f.cell: f for f in trust.failures}
+    owner: dict[CellRef, CellRef] = {}
+    for src in sorted(refused):
+        queue = deque(graph.dependents(src))
+        while queue:
+            cur = queue.popleft()
+            failure = by_cell.get(cur)
+            if failure is None or cur in owner or failure.reason.kind not in _FROM_REFUSED:
+                continue
+            owner[cur] = src
+            queue.extend(graph.dependents(cur))
+    if not owner:
+        return trust
+    failures: list[TrustFailure] = []
+    for failure in trust.failures:
+        read = owner.get(failure.cell)
+        if read is None:
+            failures.append(failure)
+            continue
+        detail = f"reads refused {read.a1()} ({refused[read].detail}); {failure.reason.detail}"
+        failures.append(
+            TrustFailure(failure.cell, Reason(ReasonKind.refused_pattern, read, detail))
+        )
+    return TrustResult(trust.checked, trust.reproduced, failures, len(owner))
 
 
 def _is_error(value: object) -> bool:
