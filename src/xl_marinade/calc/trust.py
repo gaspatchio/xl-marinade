@@ -12,9 +12,12 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from xl_marinade.calc.date_text import _ref_cell
 from xl_marinade.calc.engine import Engine, EngineValue
+from xl_marinade.calc.formula_ast import function_name, parse_formula
 from xl_marinade.calc.graph import StoredValue, WorkbookGraph
 from xl_marinade.calc.models import CellRef, Reason, ReasonKind
+from xl_marinade.core.parser import FunctionNode, RefNode
 
 _NAME_ERROR = "#NAME?"
 
@@ -269,3 +272,83 @@ def run_trust(
             continue
         failures.append(TrustFailure(cell, _reason(cell, graph, stored, got, udf)))
     return TrustResult(checked, reproduced, failures)
+
+
+def _formula_key(text: str) -> str:
+    """Formula text compared as calc compares formulas: no leading ``=``, and outside
+    string literals no whitespace and one case."""
+    text = text.strip()
+    text = text[1:] if text.startswith("=") else text
+    out: list[str] = []
+    in_string = False
+    for ch in text:
+        if ch == '"':
+            in_string = not in_string
+            out.append(ch)
+        elif in_string:
+            out.append(ch)
+        elif not ch.isspace():
+            out.append(ch.upper())
+    return "".join(out)
+
+
+def _formulatext_target(graph: WorkbookGraph, cell: CellRef) -> CellRef | None:
+    """The cell ``cell`` reads when its whole formula is ``FORMULATEXT(<one cell>)``."""
+    root = parse_formula(graph.formula(cell) or "")
+    if not isinstance(root, FunctionNode) or function_name(root.name) != "FORMULATEXT":
+        return None
+    if len(root.args) != 1 or not isinstance(root.args[0], RefNode):
+        return None
+    return _ref_cell(graph, cell, root.args[0].ref)
+
+
+def locale_formula_texts(
+    engine: Engine, graph: WorkbookGraph, trust: TrustResult
+) -> tuple[TrustResult, dict[CellRef, Reason]]:
+    """``trust`` without the ``FORMULATEXT`` cells that differ from Excel only by how
+    Excel shows a formula, and a ``locale_formula_text`` reason for each.
+
+    Excel's ``FORMULATEXT`` gives the formula in Excel's display language (a Dutch
+    Excel stores ``=SOM(B1:B3)`` or ``=ALS(B1>0;1;2)``), and wraps a legacy array
+    formula in braces (``{=SUM(B1:B3*2)}``); the file holds the en-US formula, which
+    is what the engine gives. A cell whose whole formula is ``FORMULATEXT`` of one cell
+    counts here when the engine's text is that cell's formula as the file stores it
+    and Excel's stored text differs. It is neither checked nor a failure: its value is
+    the file's formula, not what the user's Excel shows, so its readers get the reason
+    (status ``uncertain``) and are compared with Excel's values as usual. Any other
+    mismatch stays a failure.
+    """
+    legacy = {a.anchor for a in graph.arrays() if not a.dynamic}
+    kept: list[TrustFailure] = []
+    found: dict[CellRef, Reason] = {}
+    for failure in trust.failures:
+        cell = failure.cell
+        target = (
+            _formulatext_target(graph, cell)
+            if failure.reason.kind is ReasonKind.silently_wrong
+            else None
+        )
+        formula = graph.formula(target) if target is not None else None
+        got, stored = engine.value(cell), graph.stored(cell)
+        if (
+            target is None
+            or formula is None
+            or not isinstance(got, str)
+            or not isinstance(stored, str)
+            or _formula_key(got) != _formula_key(formula)
+        ):
+            kept.append(failure)
+            continue
+        if target in legacy and stored.strip() == "{" + got.strip() + "}":
+            how = "Excel wraps a legacy array formula in braces"
+        else:
+            how = "Excel shows the formula in its own language"
+        detail = (
+            f"FORMULATEXT of {target.a1()}: {how} ({_short(stored)}); the engine gives "
+            f"the file's formula ({_short(got)})"
+        )
+        found[cell] = Reason(ReasonKind.locale_formula_text, cell, detail)
+    if not found:
+        return trust, {}
+    checked = trust.checked - len(found)
+    return TrustResult(checked, trust.reproduced, kept, trust.reads_refused), found

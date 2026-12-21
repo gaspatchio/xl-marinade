@@ -91,6 +91,7 @@ class ReasonKind(StrEnum):
     input_outside_allowed_values = "input_outside_allowed_values"
     input_date_unsupported = "input_date_unsupported"
     input_not_read = "input_not_read"
+    locale_formula_text = "locale_formula_text"
 
 
 @dataclass(slots=True, frozen=True, order=True)
@@ -115,6 +116,7 @@ SEVERITY: dict[ReasonKind, Status] = {
     ReasonKind.near_rounding_flip: Status.UNCERTAIN,
     ReasonKind.near_comparison: Status.UNCERTAIN,
     ReasonKind.not_checked_value: Status.UNCERTAIN,
+    ReasonKind.locale_formula_text: Status.UNCERTAIN,
     ReasonKind.unexercised_branch: Status.UNVERIFIED,
     ReasonKind.unexercised_lookup_edge: Status.UNVERIFIED,
     ReasonKind.not_checked_path: Status.UNVERIFIED,

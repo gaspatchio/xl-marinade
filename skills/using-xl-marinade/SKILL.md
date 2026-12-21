@@ -264,7 +264,9 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   `refused_patterns`, `settings`), then filter on `status`:
   `refused` (depends on a failing/refused root cell, or the engine returned an
   error code Excel does not have — do not use), `uncertain` (rounding flip or
-  near-but-not-equal comparison; an unplaced rounding/comparison probe),
+  near-but-not-equal comparison; an unplaced rounding/comparison probe;
+  `locale_formula_text`: a `FORMULATEXT` Excel showed in its own language or in
+  array braces while the engine gives the file's en-US formula),
   `unverified_path` (a branch or lookup row the trust run never took; an unplaced
   branch/lookup probe), `ok`. Only `ok` can be used as is; the `reasons` column
   names the root cell. `values` rows are `stored`.
