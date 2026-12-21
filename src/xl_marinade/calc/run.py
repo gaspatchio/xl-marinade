@@ -1699,8 +1699,9 @@ def calc(req: CalcRequest) -> CalcResult:
                 for m in (c, *graph.array_members(c))
             )
         }
+        inexact = _inexact_arrays(engine, graph, plan)
         roots = root_failures(graph, trust.failures, refused_why)
-        evidence = ExercisedBuilder(plan, exclude=failing | set(patterns))
+        evidence = ExercisedBuilder(plan, exclude=failing | set(patterns) | inexact)
         evidence.add(read_probes(engine, plan))
 
         resets = list(dict.fromkeys(inputs.values()))
@@ -1926,6 +1927,32 @@ def _with_date_text_hints(
                 )
         failures.append(TrustFailure(failure.cell, reason))
     return TrustResult(trust.checked, trust.reproduced, failures)
+
+
+def _inexact_arrays(engine: Engine, graph: WorkbookGraph, plan: ProbePlan) -> set[CellRef]:
+    """Array formulas with probes placed whose trust-run values are not Excel's exactly,
+    in some cell of their range: each of those probes is recorded unplaced in ``plan``,
+    as every probe inside an array formula was before, and the cell's readings are no
+    evidence.
+
+    A probe inside an array formula is placed only over parts that are one value, the
+    same as in a plain formula (:mod:`xl_marinade.calc.probes`). But an array formula
+    was trusted only when its value was Excel's exactly, and a value within
+    ``--tolerance`` that is not exact can hide an engine difference the probes do not
+    see: a ``-0`` for Excel's ``0`` (``ATAN2`` downstream tells them apart), or an
+    engine error where Excel holds text spelled like it. Such a cell keeps that rule."""
+    placed: dict[CellRef, list[ProbeKind]] = {}
+    for probe in plan.probes:
+        if graph.is_array_formula(probe.cell):
+            placed.setdefault(probe.cell, []).append(probe.kind)
+    out: set[CellRef] = set()
+    for cell, kinds in placed.items():
+        members = (cell, *graph.array_members(cell))
+        if all(_same_exactly(engine.value(m), graph.stored(m)) for m in members):
+            continue
+        plan.unplaced.setdefault(cell, []).extend(kinds)
+        out.add(cell)
+    return out
 
 
 def _same_exactly(computed: object, stored: object) -> bool:

@@ -154,10 +154,11 @@ def test_array_variables_carry_the_anchors_refusal(make_book: Book, tmp_path: Pa
     ]
 
 
-def test_a_branch_inside_an_array_formula_never_gives_ok(make_book: Book, tmp_path: Path) -> None:
+def test_a_branch_inside_an_array_formula_is_probed(make_book: Book, tmp_path: Path) -> None:
     # K1:K3 = {IF(Inputs!B1>5, Data!C1:C3*2, Data!C1:C3)} over C = 1, 2, 3; L1 = K2*10.
     # Stored x = 1: 1, 2, 3 and L1 = 20. x = 9 takes the TRUE arm: 2, 4, 6 and L1 = 40.
-    # A probe inside an array formula cannot be placed, so no cell it computes is ok.
+    # The condition is one value, the same in the array formula as at the top level, so
+    # its branch is probed (#102): the TRUE arm the trust run never took is not ok.
     book = make_book(
         "arr_branch",
         {
@@ -180,8 +181,8 @@ def test_a_branch_inside_an_array_formula_never_gives_ok(make_book: Book, tmp_pa
     assert rows[("P", "Calc!L1")]["value"] == "40.0"
     for out in ("Calc!K2", "Calc!L1"):
         row = rows[("P", out)]
-        assert row["status"] != "ok", (out, row)
-        assert "not_checked_path@Calc!K1:branch not checked" in row["reasons"], (out, row)
+        assert row["status"] == "unverified_path", (out, row)
+        assert "unexercised_branch@Calc!K1:IF #0 took 'TRUE'" in row["reasons"], (out, row)
 
 
 def test_every_array_cell_is_compared_in_the_trust_run(make_book: Book, tmp_path: Path) -> None:

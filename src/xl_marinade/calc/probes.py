@@ -31,6 +31,7 @@ from typing import Protocol
 
 from loguru import logger
 
+from xl_marinade.calc.date_text import DATE_ARGS
 from xl_marinade.calc.engine import Engine, EngineValue
 from xl_marinade.calc.formula_ast import (
     ALWAYS_ARRAY,
@@ -110,6 +111,75 @@ NUMBER_TEXT_DIGITS = "number-to-text where Excel's 15-digit text differs"
 NUMBER_TEXT_CRITERION = "criterion built with & from a non-integer number"
 NUMBER_TEXT_NOT_CHECKED = "number-to-text not checked"
 NUMBER_TEXT_NEGATIVE = "number-to-text of a negative value that rounds to zero or one unit"
+# Functions that give one value from one-value arguments and give the same value in
+# an array formula as in a plain one, with the argument positions that read a plain
+# range reference whole (``SUM(C1:C3)``, ``MATCH(x,C1:C3,0)``). An expression built
+# only from these, constants, one-cell references and operators is the same in both
+# contexts, so a probe lifted from it can be placed inside an array formula. Each
+# entry is pinned by a test that compares the engine's plain and array values.
+# Left out on purpose: anything that can return an array or a reference (INDEX,
+# OFFSET, INDIRECT, TRANSPOSE, ROW(range), FILTER, ...), positional functions (ROW(),
+# COLUMN()), volatile ones and anything over an array argument (SUMPRODUCT).
+_EVERY = frozenset({-1})
+ARRAY_SCALAR_FUNCTIONS: dict[str, frozenset[int]] = {
+    **dict.fromkeys(
+        ("SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "PRODUCT", "AND", "OR"), _EVERY
+    ),
+    **dict.fromkeys(
+        (
+            "ABS",
+            "ROUND",
+            "ROUNDUP",
+            "ROUNDDOWN",
+            "INT",
+            "TRUNC",
+            "MOD",
+            "POWER",
+            "SQRT",
+            "EXP",
+            "LN",
+            "LOG10",
+            "SIGN",
+            "IF",
+            "IFERROR",
+            "IFNA",
+            "NOT",
+            "CHOOSE",
+            "ISNUMBER",
+            "ISBLANK",
+            "ISERROR",
+            "ISNA",
+            "ISTEXT",
+            "LEN",
+            "LEFT",
+            "RIGHT",
+            "MID",
+            "UPPER",
+            "LOWER",
+            "TRIM",
+            "VALUE",
+            "TEXT",
+            "CONCATENATE",
+            "DATE",
+            "YEAR",
+            "MONTH",
+            "DAY",
+            "EDATE",
+            "EOMONTH",
+        ),
+        frozenset(),
+    ),
+    **dict.fromkeys(("VLOOKUP", "HLOOKUP", "MATCH"), frozenset({1})),
+    "COUNTIF": frozenset({0}),
+    "SUMIF": frozenset({0, 2}),
+    "AVERAGEIF": frozenset({0, 2}),
+}
+_SCALAR_OPERATORS = frozenset({"+", "-", "*", "/", "^", "&", "=", "<>", "<", ">", "<=", ">="})
+# Text the engine may read as a date differently from Excel: a date argument built from
+# text is left to the date-text handling of plain formulas, so it is not admitted.
+_READS_DATE_TEXT: dict[str, frozenset[int]] = {**DATE_ARGS, "VALUE": frozenset({0})}
+_TEXT_RESULT = frozenset({"LEFT", "RIGHT", "MID", "UPPER", "LOWER", "TRIM", "TEXT", "CONCATENATE"})
+
 # Functions that round a number to a format's decimals: TEXT(x, format),
 # FIXED(x, [decimals=2], ...), DOLLAR(x, [decimals=2]).
 _FORMATTERS = frozenset({"TEXT", "FIXED", "DOLLAR"})
@@ -706,13 +776,40 @@ class _Planner:
     over_cap: int = 0
     criteria: set[int] = field(default_factory=set)
     """``id`` of the nodes a SUMIF-family criterion joins as text, in this cell."""
+    in_array: bool = False
+    """The cell holds an array formula: a probe is placed only when every part it
+    lifts is the same in array context as at the top level (:meth:`_array_scalar`)."""
+    lifted: list[tuple[ASTNode, str]] | None = None
+    """While a probe inside an array formula is built: each node it lifts, and how it
+    is used (``value``, ``range`` read whole, or ``ref`` read as a reference)."""
 
-    def lift(self, node: ASTNode) -> str:
+    def lift(self, node: ASTNode, how: str = "value") -> str:
+        if self.lifted is not None:
+            self.lifted.append((node, how))
         return anchor(node, self.cell.sheet, names=self.graph, as_of=self.as_of)
+
+    def lift_range(self, node: ASTNode) -> str:
+        """``lift`` for a lookup's table or array: read whole, as in the formula."""
+        return self.lift(node, "range")
+
+    def lift_ref(self, node: ASTNode) -> str:
+        """``lift`` for a dynamic reference, read only as a reference (its size and
+        where it starts)."""
+        return self.lift(node, "ref")
 
     def add(self, kind: ProbeKind, scoped: bool, build: Builder) -> None:
         ordinal = self.counters.get(kind, 0)
         self.counters[kind] = ordinal + 1
+        if self.in_array and not scoped:
+            # Only a probe whose every lifted part is one value, the same in the array
+            # formula as at the top level, reads what the cell computes.
+            self.lifted = []
+            try:
+                build()
+            except ValueError:
+                pass
+            lifted, self.lifted = self.lifted, None
+            scoped = not lifted or not all(self._array_scalar(n, how) for n, how in lifted)
         if scoped or len(self.probes) >= self.cap:
             self.over_cap += not scoped
             self.unplaced.setdefault(self.cell, []).append(kind)
@@ -726,6 +823,85 @@ class _Planner:
         self.probes.append(
             Probe(kind, self.cell, self.family, ordinal, formulas, meta, self.guards)
         )
+
+    def _array_scalar(self, node: ASTNode, how: str) -> bool:
+        """True when ``node``, lifted for a probe and used as ``how`` says, computes
+        the same inside an array formula as at the top level."""
+        if how == "range" and self._plain_ref(node):
+            return True
+        if how == "ref":
+            if self._plain_ref(node):
+                return True
+            if isinstance(node, FunctionNode) and function_name(node.name) in _DYNAMIC:
+                offset = function_name(node.name) == "OFFSET"
+                return bool(node.args) and all(
+                    (offset and i == 0 and self._plain_ref(arg)) or self._scalar(arg)
+                    for i, arg in enumerate(node.args)
+                )
+        return self._scalar(node)
+
+    def _scalar(self, node: ASTNode) -> bool:
+        """True when ``node`` is provably one value, the same in an array formula as in
+        a plain one: constants, one-cell references and names, operators and
+        :data:`ARRAY_SCALAR_FUNCTIONS` over those (a plain range only where the
+        function reads it whole)."""
+        if isinstance(node, ConstNode):
+            return isinstance(node.value, int | float | str)
+        if isinstance(node, RefNode):
+            return self._one_cell(node.ref)
+        if isinstance(node, UnaryNode):
+            return node.operator in {"+", "-", "%"} and self._scalar(node.operand)
+        if isinstance(node, BinaryNode):
+            return (
+                node.operator in _SCALAR_OPERATORS
+                and self._scalar(node.left)
+                and self._scalar(node.right)
+            )
+        if not isinstance(node, FunctionNode) or built_range(node.name) is not None:
+            return False
+        name = function_name(node.name)
+        ranges = ARRAY_SCALAR_FUNCTIONS.get(name)
+        if ranges is None:
+            return False
+        dates = _READS_DATE_TEXT.get(name, frozenset())
+        if any(i in dates and _texty(arg) for i, arg in enumerate(node.args)):
+            return False
+        return all(
+            ((ranges is _EVERY or i in ranges) and self._plain_ref(arg)) or self._scalar(arg)
+            for i, arg in enumerate(node.args)
+        )
+
+    def _one_cell(self, ref: str) -> bool:
+        """A reference to one cell, or a name over one cell."""
+        m = _REF.match(ref)
+        if m is None or m.group("b") is not None or EXTERNAL.match(ref):
+            return False
+        kind, _text = _end(m.group("a"))
+        if kind == "cell":
+            return _on_grid(m.group("a"))
+        if kind != "name":
+            return False
+        found = self.graph.lookup_name(ref, self.cell.sheet)
+        if found is None or found.kind != "cells" or found.whole:
+            return False
+        return sum((r2 - r1 + 1) * (c2 - c1 + 1) for _s, r1, c1, r2, c2 in found.rects) == 1
+
+    def _plain_ref(self, node: ASTNode) -> bool:
+        """A reference read whole: a cell, a range on one sheet, or a name over cells."""
+        if not isinstance(node, RefNode) or EXTERNAL.match(node.ref):
+            return False
+        m = _REF.match(node.ref)
+        if m is None:
+            return False
+        if m.group("s2") is not None and m.group("s2") != m.group("s1"):
+            return False
+        ends = [e for e in (m.group("a"), m.group("b")) if e is not None]
+        if any(_end(e)[0] == "cell" and not _on_grid(e) for e in ends):
+            return False  # spelled like a cell off the grid: a name, or nothing
+        if m.group("b") is not None or _end(m.group("a"))[0] != "name":
+            return True
+        found = self.graph.lookup_name(node.ref, self.cell.sheet)
+        return found is not None and found.kind == "cells"
 
     def visit(self, node: ASTNode, in_cond: bool, blocked: bool) -> None:
         """Probe ``node`` and its children; ``blocked`` probes go unplaced (under
@@ -818,6 +994,7 @@ class _Planner:
         per policy, under its arm's guards.
         """
         check = "criterion" if id(node) in self.criteria else "general"
+        scoped = scoped or self.in_array  # a range joined in an array formula
         if isinstance(node, FunctionNode):
             self.add(ProbeKind.number_text, scoped, lambda: self._sized(node, check))
             return
@@ -994,7 +1171,7 @@ class _Planner:
         way, so swapping the labels would change no status).
         """
         match_at, search_at = _X_MODES[name]
-        args = [self.lift(node.args[0]), self.lift(node.args[1])]
+        args = [self.lift(node.args[0]), self.lift_range(node.args[1])]
         if len(node.args) > search_at:
             mode = self.lift(node.args[match_at]) if len(node.args) > match_at else "0"
             args += [mode, self.lift(node.args[search_at])]
@@ -1010,7 +1187,7 @@ class _Planner:
 
     def _keys(self, node: FunctionNode, name: str) -> tuple[str, str]:
         """Key vector and its length, as formula text."""
-        table = self.lift(node.args[1])
+        table = self.lift_range(node.args[1])
         if name in _X_MODES:
             # The lookup array is one row or one column.
             return table, f"ROWS({table})*COLUMNS({table})"
@@ -1064,9 +1241,9 @@ class _Planner:
 
     def _dynamic(self, node: FunctionNode, name: str) -> tuple[tuple[str, ...], dict[str, str]]:
         if name == "INDIRECT":
-            self.lift(node)  # raises for R1C1-style text
+            self.lift_ref(node)  # raises for R1C1-style text
             return (self.lift(node.args[0]),), {"function": name, "sheet": self.cell.sheet}
-        ref = self.lift(node)
+        ref = self.lift_ref(node)
         corner = f"OFFSET({ref},0,0,1,1)"
         formulas = (f"ROW({corner})", f"COLUMN({corner})", f"ROWS({ref})", f"COLUMNS({ref})")
         return formulas, {"function": name, "sheet": self._static_sheet(node.args[0])}
@@ -1094,10 +1271,33 @@ class _Planner:
             # Excel's ``:`` cannot join references on two sheets (``#VALUE!``).
             raise ValueError(f"range {node.name!r} spans two sheets")
         formulas: list[str] = []
-        for ref in (self.lift(start), self.lift(end)):
+        for ref in (self.lift_ref(start), self.lift_ref(end)):
             corner = f"OFFSET({ref},0,0,1,1)"
             formulas += [f"ROW({corner})", f"COLUMN({corner})", f"ROWS({ref})", f"COLUMNS({ref})"]
         return tuple(formulas), {"function": _RANGE, "sheet": sheet}
+
+
+def _on_grid(end: str) -> bool:
+    """A cell end (``$B$7``) inside the sheet: ``A0``, ``XFE1`` and ``B2000000`` are not
+    cells (Excel reads them as names)."""
+    m = _CELL_END.match(end)
+    if m is None:
+        return False
+    row, col = int(m.group("row")), _col_to_number(m.group("col"))
+    return 1 <= row <= _MAX_ROW and 1 <= col <= _MAX_COL
+
+
+def _texty(node: ASTNode) -> bool:
+    """True when ``node`` may be text: a text constant, a ``&`` join or a text function
+    anywhere in it."""
+    for inner in iter_nodes(node):
+        if isinstance(inner, ConstNode) and isinstance(inner.value, str):
+            return True
+        if isinstance(inner, BinaryNode) and inner.operator == "&":
+            return True
+        if isinstance(inner, FunctionNode) and function_name(inner.name) in _TEXT_RESULT:
+            return True
+    return False
 
 
 def _unquote(sheet: str) -> str:
@@ -1296,7 +1496,8 @@ def plan_probes(
     ``inputs`` are the mapped input cells (constants a policy changes).
 
     A node that :func:`anchor` cannot lift, any node beneath ``LET``/``LAMBDA``,
-    every node of an array formula or inside an always-array function's arguments
+    a node of an array formula whose lifted parts are not provably one value (see
+    :meth:`_Planner._scalar`), any node inside an always-array function's arguments
     (``SUMPRODUCT``...), and every probe beyond ``cap`` is recorded in ``unplaced`` (one entry per probe).
     Unparseable formulas produce no probes (the pattern scan refuses them).
     """
@@ -1315,7 +1516,8 @@ def plan_probes(
             planner.family = graph.family(cell)
             planner.counters = {}
             planner.criteria = set()
-            planner.visit(root, False, graph.is_array_formula(cell))
+            planner.in_array = graph.is_array_formula(cell)
+            planner.visit(root, False, False)
         # Each group's join sources go after its cells' own probes.
         planner.place_sources()
     sheets = {name.lower(): name for name in graph.sheets()}

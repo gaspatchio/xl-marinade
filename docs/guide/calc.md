@@ -474,8 +474,23 @@ Details worth knowing:
   holds while every probe fits under `--probe-cap`; past it, more outputs means more
   probes competing for the cap, and a status can become more conservative with more
   outputs too.
-- A probe that cannot be placed (cap hit, or inside `LET`/`LAMBDA`/an array context)
-  never yields `ok`: a branch or lookup probe gives `unverified_path`, a rounding or
+- Inside an array formula (legacy or dynamic), a probe is placed only when every part
+  it reads is provably one value that computes the same there as in a plain formula:
+  constants, one-cell references and names, operators, and a fixed list of functions
+  over those (arithmetic and rounding, `IF`, `IFERROR`, `CHOOSE`, `AND`, `OR`, the `IS`
+  functions, text functions, the date functions, `SUM`/`AVERAGE`/`MIN`/`MAX`/`COUNT`
+  and `COUNTIF`/`SUMIF`/`AVERAGEIF` over plain ranges, and `VLOOKUP`/`HLOOKUP`/`MATCH`
+  with a plain table; `ARRAY_SCALAR_FUNCTIONS`, each pinned by a test that the engine
+  gives the same value in a plain cell and an array cell). So `{=IF(B1>5,B1*2,B1*3)}`
+  and the condition of `{=IF(B1>5,C1:C3*2,C1:C3)}` are probed like plain formulas. An
+  element-wise part stays unplaced: `C1:C3>=x`, `SUM(D1:D3*x)`, a range joined as
+  text, `INDEX`, `OFFSET` with a size, date text in a date function. An array formula
+  whose trust-run value is not Excel's exactly (a `-0` for `0`, an engine error where
+  Excel holds text spelled like it) keeps every probe unplaced, as before, and its
+  readings are no evidence.
+- A probe that cannot be placed (cap hit, or inside `LET`/`LAMBDA`/an always-array
+  function such as `SUMPRODUCT`, or an element-wise part of an array formula) never
+  yields `ok`: a branch or lookup probe gives `unverified_path`, a rounding or
   comparison probe `uncertain`, and a dynamic-reference or number-to-text probe
   `refused`. The exception is a cell calc proves is the same for every policy: every
   formula upstream of it uses only plain cell, range, whole-column or whole-row
@@ -529,8 +544,8 @@ Details worth knowing:
   (Ctrl+Shift+Enter) array or a dynamic array that spills. Excel stores the formula on
   the range's top-left cell only; calc reads the other cells as computed by it. Each is
   compared in the trust run (and counted in `formula_cells`), and each carries the
-  formula's status: a refusal, failure or probe that could not be placed (every probe
-  inside an array formula) reaches it and every cell reading it. When a policy makes a
+  formula's status: a refusal, failure or probe that could not be placed (any probe
+  over an element-wise part of the formula) reaches it and every cell reading it. When a policy makes a
   dynamic array spill past the range the workbook stored (`SEQUENCE(n)` with a larger
   `n`), the cells it spills into carry the formula's status too.
 - A passing trust run proves only the paths the stored inputs take. That is what
@@ -664,7 +679,8 @@ not checked`, whatever the policy, unless calc proves its cell the same for ever
 policy (see above; then the trust run's comparison with Excel's value is the check): a `TEXT` format that is not literal text, or that
 calc cannot read (`General`, `@`, scientific, fractions, conditions, first two sections
 that round differently); a range given to a text function such as `LEN`; or a
-conversion inside an array formula, `LET`/`LAMBDA`, or beyond `--probe-cap`.
+conversion of a range or of an element-wise part inside an array formula, one inside
+`LET`/`LAMBDA`, or beyond `--probe-cap`.
 
 ## Fixed points
 

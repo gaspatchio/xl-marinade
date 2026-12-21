@@ -7,6 +7,21 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Changed
+- **`marinade calc` probes the one-value parts of an array formula (#102).** Every
+  probe inside an array formula (legacy or dynamic) went to `probes_unplaced`, and
+  `--probe-cap` could not help, so a one-cell array formula that reads an input, such
+  as `{=IF(B1>5,B1*2,B1*3)}`, was never `ok`. A probe is now placed when every part it
+  reads is provably one value that computes the same in an array formula as in a plain
+  one: constants, one-cell references and names, operators and a fixed list of
+  functions (`ARRAY_SCALAR_FUNCTIONS`, with plain ranges only where the function reads
+  them whole, as in `SUM(C1:C3)` or `MATCH(x,C1:C3,0)`). A test pins, for every
+  function on the list, that the engine gives the same value in a plain cell, a legacy
+  array cell and a dynamic array cell. Element-wise parts (`C1:C3>=x`,
+  `SUM(D1:D3*x)`, a range joined as text) stay unplaced, so
+  `{=SUM(IF(LEFT(C1:C3&"",1)="1",D1:D3))*B1}` is still refused. An array formula whose
+  trust-run value is not Excel's exactly keeps every probe unplaced, as before.
+
 ### Fixed
 - **`marinade calc` writes the engine's negative zero as `0.0` (#100).** IronCalc
   0.9.1 gives `-0.0` for `=-A1` with `A1` = 0, which `results.csv` and `rows.csv`
