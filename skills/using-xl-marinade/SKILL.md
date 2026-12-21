@@ -247,7 +247,11 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   (or two check outputs) on one cell, and a field no formula can read (the id
   field is exempt; a cell a dynamic reference, a formula name or a 3-D
   reference may reach is accepted; `run.json` `inputs` records whether a
-  requested output reads each field: `true`, `false` or `"unknown"`).
+  requested output reads each field: `true`, `false` or `"unknown"`, with
+  `unknown_via` naming the read; a field no formula provably reads that no
+  policy's `OFFSET`/`INDIRECT` reaches in the whole run is a `warnings` entry and
+  makes every output `unverified_path` with `input_not_read`; reached by any
+  policy, nothing is said).
 - **Files out** in `-o`: `results.csv`, `rows.csv`, `paths.csv`,
   `trust_report.json`, `run.json`. Known outputs are cleared at the start of a run;
   an input that is one of them, or an `-o` that is a file, is refused first.

@@ -23,6 +23,22 @@ schema is a versioned public contract.
   trust-run value is not Excel's exactly keeps every probe unplaced, as before.
 
 ### Fixed
+- **`marinade calc` no longer lets one `INDIRECT` or `OFFSET` silently accept a
+  mis-mapped field (#99).** A read calc cannot place (an `INDIRECT` whose sheet comes
+  from a cell, an `OFFSET` on a sheet, a formula it cannot parse, a name holding
+  `OFFSET`) makes every cell it may reach `"unknown"`, so a range field mapped onto a
+  row nothing reads was accepted and every policy got the stored inputs' answer as
+  `ok`, with no warning. Now each `"unknown"` cell gets `unknown_via` naming the
+  read. A field none of whose cells any formula provably reads is checked at run
+  level: where every such read is an `OFFSET`/`INDIRECT` whose landing calc reads
+  per policy and no policy in the run reaches the field (directly or through a
+  formula that reads it), it gets a warning on stderr and in `run.json` `warnings`,
+  and every output of every policy gets `input_not_read`, status
+  `unverified_path`. If any policy reaches it, nothing is said, so an honest
+  `OFFSET` schedule with short- and long-term policies stays `ok`. Where the
+  landing cannot be read, calc only warns. No new refusal. The "may be
+  shifted" error for a range field also names the row above or below (the column to
+  the left or right) when a formula reads it.
 - **`marinade calc` writes the engine's negative zero as `0.0` (#100).** IronCalc
   0.9.1 gives `-0.0` for `=-A1` with `A1` = 0, which `results.csv` and `rows.csv`
   wrote as `-0.0` and `trust_report.json`'s check mismatches as `"computed": -0.0`;

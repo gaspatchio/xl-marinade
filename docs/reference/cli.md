@@ -137,6 +137,8 @@ marinade calc [OPTIONS] WORKBOOK
 At least one of `--outputs` and `--variables` is required. Writes `results.csv`,
 `rows.csv` (with `--variables`), `paths.csv`, `trust_report.json` and `run.json`, after
 clearing those names from `--out`; an input file that is one of them is refused first.
+Each entry of `run.json` `warnings` (such as a map field no formula provably reads) is
+also printed on stderr.
 
 **Exit codes**
 

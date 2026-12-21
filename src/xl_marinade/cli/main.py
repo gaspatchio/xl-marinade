@@ -268,7 +268,18 @@ def calc(
         _err.print(f"[red]error:[/] {escape(str(exc))}")
         raise typer.Exit(code=1)
     _err.print(f"[green]wrote[/] {result.results_csv.parent}")
+    _warn_run(result.run_json)
     _warn_probe_cap(result.trust_report, probe_cap)
+
+
+def _warn_run(run_json: Path) -> None:
+    """One line on stderr per entry in ``run.json``'s ``warnings``."""
+    try:
+        warnings = json.loads(run_json.read_text(encoding="utf-8")).get("warnings", [])
+    except (OSError, ValueError, AttributeError):
+        return
+    for line in warnings if isinstance(warnings, list) else []:
+        _err.print(f"[yellow]warning:[/] {escape(str(line))}", soft_wrap=True)
 
 
 def _warn_probe_cap(trust_report: Path, cap: int) -> None:

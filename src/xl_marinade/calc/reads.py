@@ -46,6 +46,33 @@ _NAME = re.compile(r"(?:[^\W\d]|[_\\])[\w.\\?]*")
 _MAX_DEPTH = 8
 
 
+@dataclass(slots=True, frozen=True)
+class HiddenSource:
+    """One read that cannot be placed: the formula cell that makes it, what it is, and
+    where it may land (``sheets`` None for every sheet, or ``address`` on any sheet).
+
+    ``dynamic`` marks an ``OFFSET`` or ``INDIRECT`` call in the cell's own formula: the
+    one kind of hidden read whose landing a dynamic-reference probe reads per policy.
+    """
+
+    cell: CellRef
+    what: str
+    dynamic: bool
+    sheets: frozenset[str] | None = None
+    address: tuple[int, int, int, int] | None = None
+
+    def may_reach(self, target: CellRef) -> bool:
+        """True when this read may land on ``target``."""
+        if self.address is not None:
+            r1, c1, r2, c2 = self.address
+            return r1 <= target.row <= r2 and c1 <= target.col <= c2
+        return self.sheets is None or target.sheet in self.sheets
+
+    def describe(self) -> str:
+        """``Proj!A3: INDIRECT with a reference built by a formula``."""
+        return f"{self.cell.a1()}: {self.what}"
+
+
 @dataclass(slots=True)
 class HiddenReads:
     """Reads the graph has no edge for.
@@ -53,13 +80,21 @@ class HiddenReads:
     ``readers`` are provable reads with the formula cell that makes each.
     ``every_sheet`` and ``sheets`` say where a read may land that cannot be placed;
     ``addresses`` are the cells 3-D references read on sheets whose span is not known
-    here (row 1, column 1, row 2, column 2).
+    here (row 1, column 1, row 2, column 2). ``sources`` holds each read that cannot be
+    placed, so a field that only such reads may reach can say which.
     """
 
     readers: list[tuple[Rect, CellRef]] = field(default_factory=list)
     every_sheet: bool = False
     sheets: set[str] = field(default_factory=set)
     addresses: list[tuple[int, int, int, int]] = field(default_factory=list)
+    sources: list[HiddenSource] = field(default_factory=list)
+
+    def sources_of(self, cell: CellRef) -> list[HiddenSource]:
+        """The reads that cannot be placed and may reach ``cell``, by formula cell."""
+        return sorted(
+            (s for s in self.sources if s.may_reach(cell)), key=lambda s: (s.cell, s.what)
+        )
 
     def readers_of(self, cell: CellRef) -> set[CellRef]:
         """The formula cells whose hidden reads contain ``cell``."""
@@ -96,6 +131,15 @@ def field_read(
     return False if readers else None
 
 
+def only_hidden(graph: WorkbookGraph, cell: CellRef, hidden: HiddenReads) -> bool:
+    """True when no formula provably reads ``cell`` (no edge, no provable hidden read)
+    but a read that cannot be placed may: only that read keeps a field on ``cell`` from
+    being refused as unread."""
+    if graph.readers(cell) or hidden.readers_of(cell):
+        return False
+    return hidden.maybe_read(cell)
+
+
 def hidden_reads(graph: WorkbookGraph) -> HiddenReads:
     """Scan every formula once for reads that have no edge in the graph."""
     out = HiddenReads()
@@ -116,7 +160,9 @@ def hidden_reads(graph: WorkbookGraph) -> HiddenReads:
         for m in _THREE_D.finditer(bare):
             r1, c1 = int(m.group(2)), _col_to_number(m.group(1))
             r2, c2 = (int(m.group(4)), _col_to_number(m.group(3))) if m.group(3) else (r1, c1)
-            out.addresses.append((min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2)))
+            box = (min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2))
+            out.addresses.append(box)
+            out.sources.append(HiddenSource(cell, "a 3-D reference", False, address=box))
         upper = bare.upper()
         calls = any(f"{name}(" in upper.replace(" ", "") for name in (*_LANDING, *_OPAQUE))
         if not calls and (name_re is None or name_re.search(bare) is None):
@@ -124,6 +170,7 @@ def hidden_reads(graph: WorkbookGraph) -> HiddenReads:
         root = parse_formula(text)
         if root is None:
             out.every_sheet = True
+            out.sources.append(HiddenSource(cell, "a formula calc cannot parse", False))
             continue
         for node in iter_nodes(root):
             if isinstance(node, FunctionNode):
@@ -146,8 +193,19 @@ def _call(graph: WorkbookGraph, cell: CellRef, node: FunctionNode, out: HiddenRe
             landing = None
         if landing is None:
             out.every_sheet = True
+            what = (
+                "INDIRECT with a reference built by a formula"
+                if name == "INDIRECT"
+                else "OFFSET whose base is not a plain reference"
+            )
+            out.sources.append(HiddenSource(cell, what, True))
         else:
             out.sheets.update(landing)
+            if landing:
+                where = ", ".join(sorted(landing))
+                out.sources.append(
+                    HiddenSource(cell, f"{name} into {where}", True, frozenset(landing))
+                )
     elif name in _OPAQUE:
         # The extractor records no edge for these arguments; they are plain reads.
         for arg in node.args:
@@ -162,14 +220,18 @@ def _name_ref(graph: WorkbookGraph, cell: CellRef, ref: str, out: HiddenReads) -
     if found is None:
         if _unresolved_name(ref):
             out.every_sheet = True  # a name form calc cannot resolve: it may read anything
+            out.sources.append(HiddenSource(cell, f"name {ref} calc cannot resolve", False))
         return
     if found.relative:
         # Read relative to each cell using it: somewhere on its sheets.
         sheets = {rect[0] for rect in found.rects}
+        what = f"relative name {found.name}"
         if sheets:
             out.sheets.update(sheets)
+            out.sources.append(HiddenSource(cell, what, False, frozenset(sheets)))
         else:
             out.every_sheet = True
+            out.sources.append(HiddenSource(cell, what, False))
         return
     if found.kind == "cells":
         # Resolved as Excel resolves it (the formula's own sheet first, or the sheet a
@@ -181,6 +243,8 @@ def _name_ref(graph: WorkbookGraph, cell: CellRef, ref: str, out: HiddenReads) -
     rects = _name_text_rects(graph, found, 0)
     if rects is None:
         out.every_sheet = True
+        what = f"name {found.name} holding a formula calc cannot place (OFFSET, INDIRECT, ...)"
+        out.sources.append(HiddenSource(cell, what, False))
     else:
         out.readers.extend((rect, cell) for rect in rects)
 
