@@ -375,7 +375,17 @@ checked points, 100% came back `ok`, and all of them were correct.
 4. Load a copy with every formula's stored value deleted, so the engine has to compute.
    The **trust run** compares each formula cell with what Excel stored, within
    `--tolerance` (default `1e-9`, relative or absolute), on the stored inputs and on every
-   `--check-against` input set.
+   `--check-against` input set. A refused cell is not compared. A cell that reads one
+   and fails (a wrong value or an engine error, directly or through other failing
+   cells) is put on it: calc removed a data table's formula before loading, and
+   `TODAY()` without `--as-of` or `RAND()` give another value than Excel stored. Its
+   failure in `failures` is `refused_pattern`, with a detail that names the refused cell
+   and keeps the stored and engine values, and the refused cell is the root in
+   `failure_roots` (with its own detail, such as `data table`, and `inherited_by`). The
+   reader carries no `silently_wrong` reason of its own, and its trust-run outcomes are
+   still never used as branch or lookup evidence. `reads_refused` counts these cells,
+   and `share` is `reproduced` out of `checked` less `reads_refused`: the share of the
+   cells the trust run could judge that the engine reproduced.
 5. Add probe cells on a hidden sheet that report which branch, lookup row, rounding
    input and dynamic reference each input set reaches. Probes go only into cells upstream
    of the requested outputs and into the cells a dynamic reference among them can land
@@ -407,7 +417,7 @@ All in the `-o` directory, UTF-8, `\n` line endings, no timestamps.
 | `results.csv` | `policy_id`, `output` (`Sheet!A1`), `value`, `status`, `reasons`. One row per policy and output cell. |
 | `rows.csv` | With `--variables`: `policy`, `variable`, `period`, `value`, `status`, `reasons`. |
 | `paths.csv` | `policy_id`, `cell`, `family`, `kind`, `ordinal`, `outcome`, `exercised`. The branch or lookup edge each policy took, in the cells that fed its outputs: through the cells its dynamic references landed on for that policy, not the cell an `OFFSET` starts from or where it landed with the stored inputs; `ordinal` tells apart several probes of one kind in one cell; `exercised` is `true` when the trust run took it too. |
-| `trust_report.json` | `formula_cells`, `checked`, `reproduced`, `share`, `failures`, `failure_roots` (the failures where a chain starts, each with `cell`, `kind`, `detail` and `inherited_by`, the number of failing cells downstream of it; most first), `refused_patterns`, `settings` (with `settings.refused`), `held_external_links`, `check_against` (`input_sets`, and `mismatches` with `input_set`, `cell`, `detail`, `stored`, `computed`, `relative_difference`), `probes_unplaced` (probes that could not be placed, for any reason) and `probes_over_cap` (those left out only because `--probe-cap` was reached). |
+| `trust_report.json` | `formula_cells`, `checked`, `reproduced`, `share`, `reads_refused`, `failures`, `failure_roots` (the failures where a chain starts, each with `cell`, `kind`, `detail` and `inherited_by`, the number of failing cells downstream of it; most first), `refused_patterns`, `settings` (with `settings.refused`), `held_external_links`, `check_against` (`input_sets`, and `mismatches` with `input_set`, `cell`, `detail`, `stored`, `computed`, `relative_difference`), `probes_unplaced` (probes that could not be placed, for any reason) and `probes_over_cap` (those left out only because `--probe-cap` was reached). |
 | `run.json` | `ironcalc_version`, `marinade_version`, `workbook_sha256`, `tolerance`, `as_of`, `probe_cap`, `probes_unplaced`, per variable its range, `period_start` and the cell period 0 falls on, per map field (`inputs`, one entry per cell of a range field, such as `prem[1]`, with its `vector` and `period`) the cell it sets (`target`) and whether a requested output reads it (`read_by_requested_outputs`: `true`, `false`, or `"unknown"` when only a read that cannot be placed, as above, may reach it), and per range field (`vectors`) its `range`, `period_start`, number of `periods`, `cells` and `blank` opt-in. |
 
 `marinade values` writes `rows.csv` and `run.json` (variables only). Its rows carry status

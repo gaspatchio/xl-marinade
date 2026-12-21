@@ -129,6 +129,7 @@ from xl_marinade.calc.trust import (
     RootFailure,
     TrustFailure,
     TrustResult,
+    attribute_refused,
     root_failures,
     run_trust,
     same,
@@ -950,6 +951,7 @@ def _trust_report(
         "checked": trust.checked if trust is not None else None,
         "reproduced": trust.reproduced if trust is not None else None,
         "share": trust.share if trust is not None else None,
+        "reads_refused": trust.reads_refused if trust is not None else None,
         "failures": [
             {"cell": f.cell.a1(), "kind": f.reason.kind.value, "detail": f.reason.detail}
             for f in failures
@@ -1671,16 +1673,16 @@ def calc(req: CalcRequest) -> CalcResult:
         with quiet_native_output():
             engine.evaluate()
         # A refused array formula refuses every cell of its range: none is checked.
-        refused_cells = set(patterns) | {m for a in patterns for m in graph.array_members(a)}
-        trust = _with_date_text_hints(
+        # A refused array formula refuses every cell of its range: none is checked.
+        refused_why = _refused_reasons(graph, patterns, prepared.data_table_cells)
+        trust = attribute_refused(
             graph,
-            set(prepared.date_text),
-            run_trust(
-                engine,
+            _with_date_text_hints(
                 graph,
-                tolerance=req.tolerance,
-                skip=refused_cells | set(prepared.data_table_cells),
+                set(prepared.date_text),
+                run_trust(engine, graph, tolerance=req.tolerance, skip=set(refused_why)),
             ),
+            refused_why,
         )
         failing = {f.cell for f in trust.failures}
         # The trust run matches Excel only within --tolerance: an unplaced probe is
@@ -1694,7 +1696,7 @@ def calc(req: CalcRequest) -> CalcResult:
                 for m in (c, *graph.array_members(c))
             )
         }
-        roots = root_failures(graph, trust.failures)
+        roots = root_failures(graph, trust.failures, refused_why)
         evidence = ExercisedBuilder(plan, exclude=failing | set(patterns))
         evidence.add(read_probes(engine, plan))
 
@@ -1867,6 +1869,27 @@ def _moving_cells(
         except CalcInputError:
             continue
     return cells
+
+
+def _refused_reasons(
+    graph: WorkbookGraph,
+    patterns: dict[CellRef, list[Reason]],
+    data_table_cells: Iterable[CellRef],
+) -> dict[CellRef, Reason]:
+    """Each cell the trust run skips as refused, with the reason to name it by: a
+    refused pattern's first reason, a refused array formula's for every cell of its
+    range, and ``data table`` for a data-table cell."""
+    out: dict[CellRef, Reason] = {}
+    for cell, reasons in patterns.items():
+        first = min(reasons, key=reason_key, default=None) or Reason(
+            ReasonKind.refused_pattern, cell, "refused"
+        )
+        out[cell] = first
+        for member in graph.array_members(cell):
+            out.setdefault(member, first)
+    for cell in data_table_cells:
+        out.setdefault(cell, Reason(ReasonKind.refused_pattern, cell, "data table"))
+    return out
 
 
 def _with_date_text_hints(

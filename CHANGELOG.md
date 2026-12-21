@@ -7,6 +7,22 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+### Fixed
+- **`marinade calc` puts a cell that reads a refused cell on that cell (#98).** A
+  cell that read a What-If data table, `TODAY()` without `--as-of` or `RAND()` and
+  so failed the trust run was listed as its own `silently_wrong` failure root, and
+  its outputs carried a `silently_wrong` reason next to the refused cell's. Calc
+  removes a data table's formula before loading and `TODAY`/`RAND` give another value
+  than Excel stored, so the reader is not the cause. Its failure is now
+  `refused_pattern` with a detail that names the refused cell (`reads refused
+  Inp!F3 (data table); stored 6000000.0, engine 0.0`), `failure_roots` names the
+  refused cell with `inherited_by`, and the reader adds no reason of its own. A
+  missing stored value or `#NAME?` keeps its own reason. The reader still counts as
+  failing, so its trust-run outcomes are never used as branch or lookup evidence, and
+  statuses are unchanged (everything downstream of a refused cell is `refused`).
+  `trust_report.json` gains `reads_refused`, the number of such cells, and `share`
+  leaves them out: it is `reproduced` out of `checked` less `reads_refused`.
+
 ## [0.9.0] - 2026-12-21
 
 The experimental `marinade calc` takes ranges as inputs and checks ranges as
