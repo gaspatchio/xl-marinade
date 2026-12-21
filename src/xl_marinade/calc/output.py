@@ -54,13 +54,16 @@ class PathRecord:
 
 
 def format_value(value: StoredValue) -> str:
-    """CSV text for a value: ``repr`` floats, ``TRUE``/``FALSE``, text as-is, empty for None."""
+    """CSV text for a value: ``repr`` floats, ``TRUE``/``FALSE``, text as-is, empty for None.
+
+    The engine can give ``-0.0`` (``=-A1`` with ``A1`` = 0) where Excel shows 0: it is
+    written as ``0.0``."""
     if value is None:
         return ""
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if isinstance(value, float):
-        return repr(value)
+        return repr(value + 0.0)
     return str(value)
 
 

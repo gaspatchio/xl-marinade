@@ -8,6 +8,14 @@ schema is a versioned public contract.
 ## [Unreleased]
 
 ### Fixed
+- **`marinade calc` writes the engine's negative zero as `0.0` (#100).** IronCalc
+  0.9.1 gives `-0.0` for `=-A1` with `A1` = 0, which `results.csv` and `rows.csv`
+  wrote as `-0.0` and `trust_report.json`'s check mismatches as `"computed": -0.0`;
+  Excel never shows a negative zero, so a diff against Excel showed a difference.
+  These now write `0.0`. Numbers already compared equal either way. The value inside
+  the engine is unchanged, so text built from it (`"-0"`) and `ATAN2` over it can
+  still differ from Excel. The trust run catches that only where the stored inputs
+  show it (#107); the calc guide says so.
 - **`marinade calc` puts a cell that reads a refused cell on that cell (#98).** A
   cell that read a What-If data table, `TODAY()` without `--as-of` or `RAND()` and
   so failed the trust run was listed as its own `silently_wrong` failure root, and

@@ -1117,9 +1117,12 @@ class _Mismatches:
 
 
 def _json_value(value: EngineValue) -> float | str | bool | None:
-    """A value as JSON can hold it: non-finite numbers become their ``repr``."""
+    """A value as JSON can hold it: non-finite numbers become their ``repr``, and the
+    engine's ``-0.0`` is ``0.0``, as Excel shows it."""
     if isinstance(value, float) and not math.isfinite(value):
         return repr(value)
+    if isinstance(value, float):
+        return value + 0.0
     return value
 
 
