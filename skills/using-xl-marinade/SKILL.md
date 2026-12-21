@@ -295,7 +295,10 @@ marinade values book.xlsx --variables vars.json [--map map.json] -o stored/
   (ranges read cell by cell) and text functions; `criterion built with & from a
   non-integer number` for `SUMIF`-family criteria). Static, for every policy:
   `number-to-text not checked` (unreadable or non-literal `TEXT` format, a range
-  given to a text function, array formulas, `LET`, `--probe-cap`).
+  given to a text function, an element-wise part of an array formula, `LET`,
+  `--probe-cap`). Inside an array formula, probes are placed only over parts that
+  are provably one value (`ARRAY_SCALAR_FUNCTIONS`); element-wise parts stay
+  unplaced.
 - **Exit codes:** 0 ok, 1 error, 5 `[calc]` missing, 6 workbook refused outright
   (1904 dates, precision as displayed, Strict Open XML).
 - A pass on the stored inputs proves only the paths those inputs take; never
