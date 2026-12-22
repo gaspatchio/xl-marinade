@@ -137,6 +137,7 @@ from xl_marinade.calc.trust import (
     TrustFailure,
     TrustResult,
     attribute_refused,
+    locale_formula_texts,
     root_failures,
     run_trust,
     same,
@@ -1026,6 +1027,7 @@ def _trust_report(
     check: dict[str, Any] | None,
     plan: ProbePlan | None = None,
     roots: list[RootFailure] | None = None,
+    locale: dict[CellRef, Reason] | None = None,
 ) -> dict[str, Any]:
     failures = (
         sorted(
@@ -1059,6 +1061,9 @@ def _trust_report(
         ],
         "settings": _settings_record(settings, refused),
         "held_external_links": [{"cell": cell.a1(), "refs": refs} for cell, refs in held.items()],
+        "locale_formula_text": [
+            {"cell": cell.a1(), "detail": r.detail} for cell, r in sorted((locale or {}).items())
+        ],
         "check_against": check,
         "probes_unplaced": _unplaced_count(plan),
         "probes_over_cap": plan.over_cap if plan is not None else 0,
@@ -1918,6 +1923,7 @@ def calc(req: CalcRequest) -> CalcResult:
             ),
             refused_why,
         )
+        trust, locale = locale_formula_texts(engine, graph, trust)
         failing = {f.cell for f in trust.failures}
         # The trust run matches Excel only within --tolerance: an unplaced probe is
         # dropped only where the engine gave Excel's value exactly, in every cell of an
@@ -1932,7 +1938,8 @@ def calc(req: CalcRequest) -> CalcResult:
         }
         inexact = _inexact_arrays(engine, graph, plan)
         roots = root_failures(graph, trust.failures, refused_why)
-        evidence = ExercisedBuilder(plan, exclude=failing | set(patterns) | inexact)
+        # A FORMULATEXT cell shown in Excel's language is not Excel's value: no evidence.
+        evidence = ExercisedBuilder(plan, exclude=failing | set(patterns) | inexact | set(locale))
         evidence.add(read_probes(engine, plan))
 
         resets = list(dict.fromkeys(inputs.values()))
@@ -1975,7 +1982,10 @@ def calc(req: CalcRequest) -> CalcResult:
             mismatches, check_record = _check_against(session, check, evidence)
         exercised = evidence.exercised
         static = propagate_static(
-            graph, _static_roots(roots, patterns, plan, prepared, lambda c: c in exact and fixed(c))
+            graph,
+            _static_roots(
+                roots, patterns, plan, prepared, lambda c: c in exact and fixed(c), locale
+            ),
         )
         with PolicyWriter(out / "results.csv", out / "paths.csv", rows_csv) as writer:
             _policy_loop(
@@ -2001,6 +2011,7 @@ def calc(req: CalcRequest) -> CalcResult:
             check=check_record,
             plan=plan,
             roots=roots,
+            locale=locale,
         ),
     )
     write_run(
@@ -2219,6 +2230,7 @@ def _static_roots(
     plan: ProbePlan,
     prepared: PreparedCopy,
     fixed: Callable[[CellRef], bool],
+    locale: dict[CellRef, Reason] | None = None,
 ) -> dict[CellRef, list[Reason]]:
     """Roots that hold for every policy: trust failures, refused patterns, unplaced
     probes and held external links. A ``--check-against`` mismatch is not one: it holds
@@ -2248,4 +2260,6 @@ def _static_roots(
                 add(cell, reason)
     for cell, refs in prepared.held_externals.items():
         add(cell, Reason(ReasonKind.external_link_held, cell, ", ".join(refs)))
+    for cell, reason in (locale or {}).items():
+        add(cell, reason)
     return {cell: sorted(rs, key=reason_key) for cell, rs in sorted(roots.items())}

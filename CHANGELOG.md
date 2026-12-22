@@ -23,6 +23,17 @@ schema is a versioned public contract.
   trust-run value is not Excel's exactly keeps every probe unplaced, as before.
 
 ### Fixed
+- **`marinade calc` no longer fails a `FORMULATEXT` stored by a non-English Excel
+  (#101).** Excel's `FORMULATEXT` gives the formula in its display language (a
+  Dutch Excel stores `=SOM(B1:B3)`, `=ALS(B1>0;1;2)`) and wraps a legacy array
+  formula in braces, while the file and the engine hold the en-US formula. The trust
+  run counted these as `silently_wrong` and refused them and everything downstream.
+  A cell whose whole formula is `FORMULATEXT` of one cell, whose engine text is that
+  cell's formula as the file stores it and whose stored text differs, now gets the
+  reason `locale_formula_text`, status `uncertain`: it is not a failure, a failure
+  root or a refusal, `trust_report.json` lists it under `locale_formula_text`, and it
+  is never branch or lookup evidence. Its readers carry the reason and are checked
+  against Excel's stored values as usual. Any other mismatch stays a failure.
 - **`marinade calc` no longer lets one `INDIRECT` or `OFFSET` silently accept a
   mis-mapped field (#99).** A read calc cannot place (an `INDIRECT` whose sheet comes
   from a cell, an `OFFSET` on a sheet, a formula it cannot parse, a name holding
