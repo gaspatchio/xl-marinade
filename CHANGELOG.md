@@ -7,6 +7,16 @@ schema is a versioned public contract.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-22
+
+Five changes to the experimental `marinade calc`. It flags a mapped field that no
+formula provably reads, which could pass as `ok` (#99); puts a failure on the
+refused cell that causes it (#98); no longer fails a `FORMULATEXT` stored by a
+non-English Excel (#101); probes the one-value parts of array formulas (#102); and
+writes the engine's negative zero as `0.0` (#100). The SQLite schema is unchanged at
+3.0. `trust_report.json` gains `reads_refused` and `locale_formula_text`, and its
+`share` leaves out cells that fail only because they read a refused cell.
+
 ### Changed
 - **`marinade calc` probes the one-value parts of an array formula (#102).** Every
   probe inside an array formula (legacy or dynamic) went to `probes_unplaced`, and
@@ -151,7 +161,7 @@ unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
 
 Two fixes to the experimental `marinade calc`, so date labels built by formulas and
 read by array formulas compute instead of being refused. The output schema is
-unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
+unchanged at 3.0.
 
 ### Fixed
 - **`marinade calc` reads date text in array formulas, in copied-down formulas, and
@@ -257,7 +267,7 @@ Fixes found by a deliberate search for wrong results in `marinade calc` and
 `marinade values`. Most of them make `calc` refuse, by name, cases it used to
 answer wrongly with status `ok`. One fix is in extraction: a formula's cached
 text result is now stored exactly as Excel saved it. The output schema is
-unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
+unchanged at 3.0.
 
 ### Fixed
 - **A formula's text result is stored exactly as Excel saved it.** The
@@ -687,7 +697,7 @@ database also records whether its VBA was read at all (#48), so a macro
 workbook extracted without the `[vba]` extra no longer looks like one with no
 macros. Diff output gains `VBA_*` change types and eight `summary.vba_*`
 counts, and `ir_metadata` gains `vba_extraction`. The output schema is
-unchanged at 3.0; `run.json` gains `vectors` and per-cell `inputs` entries.
+unchanged at 3.0.
 
 ### Added
 - The extracted database records whether its VBA was read (#48):
